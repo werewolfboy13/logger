@@ -2,7 +2,6 @@ const pool = require('../../clients/postgres')
 const aes = require('../../aes')
 const cacheGuild = require('../../../bot/utils/cacheGuild')
 const batchHandler = require('../../messageBatcher')
-const escape = require('markdown-escape')
 
 const eventLogs = {
   channelCreate: '',
@@ -38,14 +37,11 @@ async function createGuild (guild) {
   } catch (e) { }
 }
 
+// Stores a new message (through the batcher). The discord.js message is not changed.
 async function cacheMessage (message) {
-  if (!message.content) {
-    message.content = aes.encrypt('None')
-  } else {
-    message.content = aes.encrypt(escape(message.content.replace(/~/g, '\\~'), ['angle brackets']))
-  }
-  message.attachment_b64 = ''
-  batchHandler.addItem([message.id, message.author.id, message.content, message.attachment_b64, new Date().toISOString()])
+  const { storedContent } = require('../../../bot/utils/messageText')
+  const sent = message.createdTimestamp ? new Date(message.createdTimestamp) : new Date()
+  await batchHandler.addItem([message.id, message.author.id, aes.encrypt(storedContent(message.content)), '', sent.toISOString()])
 }
 
 exports.cacheMessage = cacheMessage

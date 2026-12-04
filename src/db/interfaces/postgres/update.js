@@ -1,36 +1,9 @@
 const pool = require('../../clients/postgres')
-const escape = require('markdown-escape')
 const getDoc = require('./read').getGuild
-const getMessageById = require('./read').getMessageById
 const cacheGuild = require('../../../bot/utils/cacheGuild')
 const getMessageFromBatch = require('../../messageBatcher').getMessage
 const updateBatchMessage = require('../../messageBatcher').updateMessage
 const aes = require('../../aes')
-
-const eventList = [
-  'channelCreate',
-  'channelUpdate',
-  'channelDelete',
-  'guildBanAdd',
-  'guildBanRemove',
-  'guildRoleCreate',
-  'guildRoleDelete',
-  'guildRoleUpdate',
-  'guildUpdate',
-  'messageDelete',
-  'messageDeleteBulk',
-  'messageUpdate',
-  'guildMemberAdd',
-  'guildMemberKick',
-  'guildMemberRemove',
-  'guildMemberUpdate',
-  'voiceChannelLeave',
-  'voiceChannelJoin',
-  'voiceStateUpdate',
-  'voiceChannelSwitch',
-  'guildEmojisUpdate',
-  'guildMemberNickUpdate'
-]
 
 const eventLogs = {
   channelCreate: '',
@@ -144,13 +117,12 @@ async function toggleLogBots (guildID) {
   return !doc.log_bots
 }
 
+// Stores a message's new text, stored the same way as new messages (messageText.storedContent).
 async function updateMessageByID (id, content) {
-  const batchMessage = await getMessageFromBatch(id)
-  if (!batchMessage) {
-    return await pool.query('UPDATE messages SET content=$1 WHERE id=$2', [aes.encrypt(content || 'EMPTY STRING'), id])
-  } else {
-    updateBatchMessage(id, content)
-  }
+  const { storedContent } = require('../../../bot/utils/messageText')
+  const stored = storedContent(content)
+  if (getMessageFromBatch(id)) return updateBatchMessage(id, stored)
+  return await pool.query('UPDATE messages SET content=$1 WHERE id=$2', [aes.encrypt(stored), id])
 }
 
 exports.toggleLogBots = toggleLogBots

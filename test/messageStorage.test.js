@@ -1,0 +1,73 @@
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const path = require('node:path')
+
+process.env.AES_KEY = process.env.AES_KEY || 'test-key'
+const stub = (relative, exports) => {
+  const file = require.resolve(path.join(__dirname, '..', 'src', relative))
+  require.cache[file] = { id: file, filename: file, loaded: true, exports }
+}
+const fresh = relative => {
+  const file = require.resolve(path.join(__dirname, '..', 'src', relative))
+  delete require.cache[file]
+  return require(file)
+}
+
+const queries = []
+const batchRows = []
+const batchUpdates = []
+stub('db/clients/postgres.js', { query: async (sql, args) => { queries.push([sql, args]); return { rows: [] } } })
+stub('db/messageBatcher.js', {
+  addItem: async row => batchRows.push(row),
+  getMessage: id => (id === 'buffered' ? { id } : undefined),
+  updateMessage: (id, content) => batchUpdates.push([id, content])
+})
+const aes = require('../src/db/aes')
+const reset = () => { queries.length = 0; batchRows.length = 0; batchUpdates.length = 0 }
+
+test('a new message is stored escaped and encrypted, with its own time, and the message is not changed', async () => {
+  reset()
+  const { cacheMessage } = fresh('db/interfaces/postgres/create.js')
+  const message = { id: 'm1', author: { id: 'u1' }, content: '**hi**', createdTimestamp: Date.UTC(2026, 0, 1) }
+  await cacheMessage(message)
+  assert.equal(message.content, '**hi**')
+  const [[id, author, content, attachment, ts]] = batchRows
+  assert.deepEqual([id, author, attachment, ts], ['m1', 'u1', '', '2026-01-01T00:00:00.000Z'])
+  assert.equal(aes.decrypt(content), '\\*\\*hi\\*\\*')
+})
+
+test('an edit is stored the same way as a new message, in the buffer or in Postgres', async () => {
+  reset()
+  const { updateMessageByID } = fresh('db/interfaces/postgres/update.js')
+  await updateMessageByID('buffered', '**now**')
+  assert.deepEqual(batchUpdates, [['buffered', '\\*\\*now\\*\\*']])
+  await updateMessageByID('saved', '**now**')
+  const [[sql, [content, id]]] = queries
+  assert.match(sql, /UPDATE messages SET content=\$1 WHERE id=\$2/)
+  assert.equal(id, 'saved')
+  assert.equal(aes.decrypt(content), '\\*\\*now\\*\\*')
+})
+
+test('several messages are read decrypted, and none is an empty list', async () => {
+  const encrypted = aes.encrypt('secret')
+  stub('db/clients/postgres.js', { query: async (sql, [ids]) => ({ rows: ids.includes('m1') ? [{ id: 'm1', content: encrypted, attachment_b64: '' }] : [] }) })
+  const { getMessagesByIds } = fresh('db/interfaces/postgres/read.js')
+  assert.deepEqual(await getMessagesByIds(['m1']), [{ id: 'm1', content: 'secret', attachment_b64: '' }])
+  assert.deepEqual(await getMessagesByIds(['x']), [])
+})
+
+test('several messages are deleted in one query, and none means no query', async () => {
+  const seen = []
+  stub('db/clients/postgres.js', { query: async (sql, args) => { seen.push([sql, args]) } })
+  const { deleteMessages } = fresh('db/interfaces/postgres/delete.js')
+  await deleteMessages([])
+  await deleteMessages(['a', 'b'])
+  assert.deepEqual(seen, [['DELETE FROM messages WHERE id = ANY ($1)', [['a', 'b']]]])
+})
+
+test('the Postgres pool gives up on a silent database instead of waiting forever', () => {
+  delete require.cache[require.resolve('../src/db/clients/postgres')]
+  const { poolOptions } = require('../src/db/clients/postgres')
+  assert.equal(poolOptions.connectionTimeoutMillis, 10000)
+  assert.equal(poolOptions.query_timeout, 30000)
+})

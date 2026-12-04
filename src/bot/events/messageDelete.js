@@ -1,79 +1,61 @@
-const send = require('../modules/webhooksender')
-const getMessageFromDB = require('../../db/interfaces/postgres/read').getMessageById
-const getMessageFromBatch = require('../../db/messageBatcher').getMessage
-const deleteMessage = require('../../db/interfaces/postgres/delete').deleteMessage
-const cacheGuild = require('../utils/cacheGuild')
+const { Events } = require('discord.js')
+const { formatUser, avatarOf } = require('../utils/formatUser')
+const { fieldChunks, truncate } = require('../utils/messageText')
 
-module.exports = {
-  name: 'messageDelete',
-  type: 'on',
-  handle: async message => {
-    if (!message.channel.guild) return
-    const guildSettings = global.bot.guildSettingsCache[message.channel.guild.id]
-    if (!guildSettings) await cacheGuild(message.channel.guild.id)
-    if (global.bot.guildSettingsCache[message.channel.guild.id].isChannelIgnored(message.channel.id)) return
-    let cachedMessage = await getMessageFromBatch(message.id)
-    if (!cachedMessage) {
-      cachedMessage = await getMessageFromDB(message.id)
-    }
-    if (!cachedMessage) return
-    await deleteMessage(message.id)
-    let cachedUser = global.bot.users.get(cachedMessage.author_id)
-    if (!cachedUser) {
-      try {
-        cachedUser = await message.channel.guild.getRESTMember(cachedMessage.author_id)
-        message.channel.guild.members.add(cachedUser, global.bot)
-      } catch (_) {
-        // either the member does not exist or the person left and others are deleting their messages
-      }
-    }
-    const member = message.channel.guild.members.get(cachedMessage.author_id)
-    const messageDeleteEvent = {
-      guildID: message.channel.guild.id,
+// A deleted message: removed from storage (in every server, logged or not), and logged with the text it
+// had. discord.js passes a partial message (only its id and channel), so the text comes from storage.
+function createHandler ({ client, cacheGuild, store, send }) {
+  return async message => {
+    if (!message.guildId) return
+    if (!client.guildSettingsCache[message.guildId]) await cacheGuild(message.guildId)
+    const settings = client.guildSettingsCache[message.guildId]
+    if (!settings || settings.isChannelIgnored(message.channelId)) return
+
+    const stored = await store.find(message.id)
+    if (!stored) return
+    await store.forget([message.id])
+
+    const guild = message.guild ?? client.guilds.cache.get(message.guildId)
+    const author = await authorOf(client, guild, stored.author_id)
+    // At most 4,000 characters of text, so the embed stays under Discord's 6,000.
+    const fields = fieldChunks(truncate(stored.content, 4000)).map((chunk, i) => ({ name: i === 0 ? 'Content' : 'Continued', value: chunk }))
+    fields.push(
+      { name: 'Date', value: `<t:${Math.round(Number(stored.ts) / 1000)}:F>` },
+      { name: 'ID', value: `\`\`\`ini\nUser = ${stored.author_id}\nMessage = ${stored.id}\`\`\`` }
+    )
+    await send({
+      guildID: message.guildId,
       eventName: 'messageDelete',
       embeds: [{
-        author: {
-          name: cachedUser ? `${cachedUser.username}#${cachedUser.discriminator} ${cachedUser && cachedUser.nick ? `(${member.nick})` : ''}` : `Unknown User <@${cachedMessage.author_id}>`,
-          icon_url: cachedUser ? cachedUser.avatarURL : 'https://logger.bot/staticfiles/red-x.png'
-        },
-        description: `Message deleted in <#${message.channel.id}>`,
-        fields: [],
+        author: author ? { name: formatUser(author), icon_url: avatarOf(author) } : { name: `Unknown user (${stored.author_id})` },
+        description: `Message deleted in <#${message.channelId}>`,
+        fields,
         color: 8530669
       }]
-    }
-    let messageChunks = []
-    if (cachedMessage.content) {
-      if (cachedMessage.content.length > 1000) {
-        messageChunks = chunkify(cachedMessage.content.replace(/\"/g, '"').replace(/`/g, ''))
-      } else {
-        messageChunks.push(cachedMessage.content)
-      }
-    } else {
-      messageChunks.push('<no message content>')
-    }
-    messageChunks.forEach((chunk, i) => {
-      messageDeleteEvent.embeds[0].fields.push({
-        name: i === 0 ? 'Content' : 'Continued',
-        value: chunk
-      })
     })
-    messageDeleteEvent.embeds[0].fields.push({
-      name: 'Date',
-      value: `<t:${Math.round(cachedMessage.ts / 1000)}:F>`
-    }, {
-      name: 'ID',
-      value: `\`\`\`ini\nUser = ${cachedMessage.author_id}\nMessage = ${cachedMessage.id}\`\`\``
-    })
-    await send(messageDeleteEvent)
   }
 }
 
-function chunkify (toChunk) {
-  const lenChunks = Math.ceil(toChunk.length / 1000)
-  const chunksToReturn = []
-  for (let i = 0; i < lenChunks; i++) {
-    const chunkedStr = toChunk.substring((1000 * i), i === 0 ? 1000 : 1000 * (i + 1))
-    chunksToReturn.push(chunkedStr)
+// The member who wrote it (for the nickname), else the user, else null (left the server, unknown).
+async function authorOf (client, guild, userId) {
+  const cached = guild?.members.cache.get(userId)
+  if (cached) return cached
+  const member = await guild?.members.fetch(userId).catch(() => null)
+  return member ?? client.users.cache.get(userId) ?? null
+}
+
+let handler = null
+module.exports = {
+  on: Events.MessageDelete,
+  createHandler,
+  authorOf,
+  handle: (...args) => {
+    handler ??= createHandler({
+      client: global.bot,
+      cacheGuild: require('../utils/cacheGuild'),
+      store: require('../utils/storedMessages').botMessageStore(),
+      send: require('../modules/webhooksender')
+    })
+    return handler(...args)
   }
-  return chunksToReturn
 }

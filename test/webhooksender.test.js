@@ -189,3 +189,40 @@ test('a cached webhook is id|token', () => {
   assert.equal(parseHook(null), null)
   assert.equal(parseHook('broken'), null)
 })
+
+test('a log with files sends them along, and is never grouped', async () => {
+  const { send, posts, calls } = setup({ guild: { memberCount: 20000 } })
+  const files = [{ name: 'deleted-messages.txt', data: Buffer.from('x') }]
+  await send(pkg({ files }))
+  assert.equal(calls.queued.length, 0)
+  assert.equal(posts.length, 1)
+  assert.deepEqual(posts[0].options.files, files)
+})
+
+test('a log without files sends no files field', async () => {
+  const { send, posts } = setup()
+  await send(pkg())
+  assert.equal('files' in posts[0].options, false)
+})
+
+test('shutdown waits for sends already running, and after it nothing is queued', async () => {
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  const { send, posts, calls } = setup({ guild: { memberCount: 20000 }, post: () => gate })
+  const { send: direct, posts: directPosts } = setup({ post: () => gate })
+  const running = direct(pkg())
+  await new Promise(resolve => setImmediate(resolve))
+  let flushed = false
+  const flushing = direct.flushQueued().then(() => { flushed = true })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(flushed, false, 'still waiting for the running send')
+  release()
+  await flushing
+  await running
+  assert.equal(directPosts.length, 1)
+
+  await send.flushQueued()
+  await send(pkg())
+  assert.equal(calls.queued.length, 0, 'not queued after shutdown began')
+  assert.equal(posts.length, 1)
+})

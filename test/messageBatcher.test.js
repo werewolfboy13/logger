@@ -221,3 +221,28 @@ test('the shutdown save also covers an addItem write that started during a runni
   await tick(); await tick()
   assert.equal(b.size(), 0)
 })
+
+test('deleted messages are dropped from the buffer', async () => {
+  const b = createBatcher({ pool: fakePool(), aes, size: '10' })
+  await b.addItem(row('1'))
+  await b.addItem(row('2'))
+  assert.equal(b.removeMessages(['1', 'x']), 1)
+  assert.equal(b.getMessage('1'), undefined)
+  assert.ok(b.getMessage('2'))
+})
+
+test('settled waits for the writes running now', async () => {
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  const pool = { getPostgresClient: async () => ({ query: async () => { await gate }, release () {} }) }
+  const b = createBatcher({ pool, aes, size: '1' })
+  b.addItem(row('1'))
+  await tick()
+  let done = false
+  const waiting = b.settled().then(() => { done = true })
+  await tick()
+  assert.equal(done, false)
+  release()
+  await waiting
+  assert.equal(done, true)
+})

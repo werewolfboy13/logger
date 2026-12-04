@@ -1,14 +1,18 @@
-const { Client, Pool } = require('pg') // PREREQUISITE: Have postgres installed and your user can connect
+const { Pool } = require('pg') // PREREQUISITE: Have postgres installed and your user can connect
 
 require('dotenv').config()
-const pool = new Pool({
+const poolOptions = {
   user: process.env.PGUSER,
   host: process.env.PGHOST,
   database: process.env.PGDATABASE,
   password: process.env.PGPASSWORD,
   port: process.env.PGPORT || 5432,
-  max: 5 // 5 clients each, god help us all if this isn't sufficient
-})
+  max: 5, // 5 clients each, god help us all if this isn't sufficient
+  // A database that stops answering must not hold up events (and shutdown) indefinitely.
+  connectionTimeoutMillis: 10 * 1000,
+  query_timeout: 30 * 1000
+}
+const pool = new Pool(poolOptions)
 
 pool.on('error', (e) => {
   console.error('Postgres error', e)
@@ -40,5 +44,6 @@ module.exports = {
   },
   end: cb => {
     pool.end(cb)
-  }
+  },
+  poolOptions
 }

@@ -14,7 +14,8 @@ const NOT_COUNTED = ['disconnect', 'error', 'interactionCreate', 'inviteCreate',
 
 // Sends a log to a server's log channel for that event, through the bot's webhook there.
 //
-// pkg: { guildID, eventName (the stored settings name), embeds: [raw embed objects], noFooter }
+// pkg: { guildID, eventName (the stored settings name), embeds: [raw embed objects], noFooter,
+//        files: [{ name, data: Buffer }] (optional; a log with files is never grouped) }
 //
 // Logs are dropped, not retried, when Discord fails: they are notifications, and a backlog after an
 // outage would flood the channel.
@@ -29,6 +30,16 @@ function createSender ({
   bulkQueue,
   busy = isBusy
 }) {
+  // Sends running now (looked up, queued or posting), so shutdown can wait for them.
+  const running = new Set()
+  function track (promise) {
+    running.add(promise)
+    promise.finally(() => running.delete(promise)).catch(() => {})
+    return promise
+  }
+  // Set by flushQueued (shutdown): from then on nothing is queued, everything is sent at once.
+  let closing = false
+
   async function deliver (hook, embeds, ctx, retried = false) {
     try {
       await client.rest.post(Routes.webhook(hook.id, hook.token), {
@@ -39,6 +50,7 @@ function createSender ({
           // Embeds cannot ping anyway; this keeps it that way if content is ever added.
           allowed_mentions: { parse: [] }
         },
+        ...(ctx.files?.length ? { files: ctx.files } : {}),
         auth: false
       })
     } catch (e) {
@@ -59,9 +71,13 @@ function createSender ({
     }
   }
 
-  const enqueue = bulkQueue ?? createBulkQueue({ deliver })
+  const enqueue = bulkQueue ?? createBulkQueue({ deliver: (hook, embeds, ctx) => track(deliver(hook, embeds, ctx)) })
 
-  async function send (pkg) {
+  function send (pkg) {
+    return track(sendNow(pkg))
+  }
+
+  async function sendNow (pkg) {
     if (!pkg?.guildID) return logger.error('No guildID was provided in an embed!')
     if (!pkg.embeds?.length) return logger.error(`A ${pkg.eventName} log has no embeds.`)
     const guild = client.guilds.cache.get(pkg.guildID)
@@ -90,12 +106,17 @@ function createSender ({
     if (!NOT_COUNTED.includes(pkg.eventName)) stats.incrementEvent(pkg.eventName)
     if (EVENTS_USING_AUDITLOGS.includes(pkg.eventName)) stats.incrementMisc('fetchAuditLogs')
 
-    const ctx = { guild, channel, eventName: pkg.eventName }
-    if (busy(guild)) enqueue(hook, embeds, ctx)
+    const ctx = { guild, channel, eventName: pkg.eventName, files: pkg.files }
+    if (busy(guild) && !closing && !pkg.files?.length) enqueue(hook, embeds, ctx)
     else await deliver(hook, embeds, ctx)
   }
 
-  send.flushQueued = () => enqueue.flushAll?.()
+  // On shutdown: sends what is queued, and waits for sends already running.
+  send.flushQueued = async () => {
+    closing = true
+    await enqueue.flushAll?.()
+    await Promise.allSettled([...running])
+  }
   return send
 }
 

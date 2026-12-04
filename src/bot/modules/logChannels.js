@@ -10,11 +10,23 @@ const UNKNOWN_CHANNEL = 10003
 // Forgets a log channel that no longer exists: its cached webhook, and every event logged to it. The
 // database goes first: if it fails, the cached settings still name the channel, so a later event checks
 // again and the clear is retried.
+//
+// One clear per server at a time: the database clear reads and writes the server's whole settings, so
+// two at once could put back the channel the other one removed.
 function createLogChannelClearer ({ client, webhookCache, clearEventByID }) {
-  return async function clearLogChannel (guildId, channelId) {
+  const queues = new Map()
+  async function clear (guildId, channelId) {
     await webhookCache.deleteWebhook(channelId)
     await clearEventByID(guildId, channelId)
     client.guildSettingsCache[guildId]?.clearEventByID(channelId)
+  }
+  return function clearLogChannel (guildId, channelId) {
+    const previous = queues.get(guildId) ?? Promise.resolve()
+    const next = previous.catch(() => {}).then(() => clear(guildId, channelId))
+    const tail = next.catch(() => {})
+    queues.set(guildId, tail)
+    tail.then(() => { if (queues.get(guildId) === tail) queues.delete(guildId) })
+    return next
   }
 }
 

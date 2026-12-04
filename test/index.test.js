@@ -3,6 +3,14 @@ const assert = require('node:assert/strict')
 const path = require('node:path')
 const { fakeLogger } = require('./helpers')
 
+// Sentry is replaced, so even a regression that loads a real SENTRY_URI sends nothing.
+require.cache[require.resolve('@sentry/node')] = {
+  id: require.resolve('@sentry/node'),
+  filename: require.resolve('@sentry/node'),
+  loaded: true,
+  exports: { init () {}, captureException () {}, captureMessage () {} }
+}
+
 // Replaces the modules src/bot/index.js requires with fakes, so init() runs without a database,
 // Redis or Discord.
 function stub (relative, exports) {

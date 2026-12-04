@@ -44,12 +44,7 @@ async function decryptMessageDoc (message) {
 
 async function getMessagesByIds (messageIds) {
   const message = await pool.query('SELECT * FROM messages WHERE id = ANY ($1)', [messageIds])
-  if (message.rows.length === 0) return null
-  const decryptedMessages = []
-  message.rows.forEach(async row => {
-    decryptedMessages.push(await decryptMessageDoc(row))
-  })
-  return decryptedMessages
+  return Promise.all(message.rows.map(decryptMessageDoc))
 }
 
 exports.getMessageById = getMessageById

@@ -105,6 +105,7 @@ function createBatcher ({
     }
   }
 
+  // content: already in stored form (messageText.storedContent).
   function updateMessage (messageID, content) {
     for (let i = 0; i < batch.length; i++) {
       if (batch[i][0] === messageID) {
@@ -114,7 +115,21 @@ function createBatcher ({
     }
   }
 
-  return { addItem, submitBatch, flush, getMessage, updateMessage, size: () => batch.length, batchSize }
+  // Drops deleted messages that are still waiting to be written, so they never reach the database.
+  // Returns how many were dropped.
+  function removeMessages (messageIDs) {
+    const ids = new Set(messageIDs)
+    const before = batch.length
+    batch = batch.filter(m => !ids.has(m[0]))
+    return before - batch.length
+  }
+
+  // Resolves once the writes running now have finished (saved, or put back in the buffer).
+  function settled () {
+    return Promise.allSettled([...inFlight])
+  }
+
+  return { addItem, submitBatch, flush, getMessage, updateMessage, removeMessages, settled, size: () => batch.length, batchSize }
 }
 
 module.exports = createBatcher({

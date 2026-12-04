@@ -37,6 +37,8 @@ function wire ({ available }) {
   }
   global.bot = client
   require('../src/bot/modules/logChannels').botLogChannels.reset()
+  // Loaded fresh, so it picks up this call's stubs.
+  delete require.cache[require.resolve('../src/bot/utils/addbotlisteners')]
   require('../src/bot/utils/addbotlisteners')(client, global.logger)
   return { client, dbCleared, redisDeleted, eventLogs, handled, fetches }
 }
@@ -54,10 +56,11 @@ test('a server log for a deleted log channel clears the setting, through the rea
 })
 
 test('while the server is unavailable, nothing is asked and the setting is kept', async () => {
-  const { client, dbCleared, eventLogs, fetches } = wire({ available: false })
+  const { client, dbCleared, eventLogs, fetches, handled } = wire({ available: false })
   client.emit('guildBanAdd', { guild: { id: 'g1' } })
   await settle()
   assert.equal(fetches.length, 0)
+  assert.deepEqual(handled, [])
   assert.deepEqual(dbCleared, [])
   assert.equal(eventLogs.guildBanAdd, 'c1')
 })
