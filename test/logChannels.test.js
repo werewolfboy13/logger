@@ -79,3 +79,15 @@ test('clearing a deleted log channel forgets its webhook and every event logged 
   assert.deepEqual(dbCleared, [['g1', 'c1']])
   assert.deepEqual(eventLogs, { guildBanAdd: '', channelCreate: '', messageDelete: 'c2' })
 })
+
+test('when the database write fails, the cached settings keep the channel, so the clear is retried', async () => {
+  const eventLogs = { guildBanAdd: 'c1' }
+  const settings = { clearEventByID: id => { for (const k of Object.keys(eventLogs)) if (eventLogs[k] === id) eventLogs[k] = '' } }
+  const clear = createLogChannelClearer({
+    client: { guildSettingsCache: { g1: settings } },
+    webhookCache: { deleteWebhook: async () => {} },
+    clearEventByID: async () => { throw new Error('Postgres down') }
+  })
+  await assert.rejects(clear('g1', 'c1'), /Postgres down/)
+  assert.equal(eventLogs.guildBanAdd, 'c1')
+})

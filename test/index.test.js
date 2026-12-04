@@ -99,9 +99,12 @@ test('main() registers the error handlers and starts the bot', async () => {
   const listeners = event => process.listeners(event).slice()
   const before = { unhandledRejection: listeners('unhandledRejection'), uncaughtException: listeners('uncaughtException') }
   const added = []
+  let sentryUri
   try {
     require('../src/bot/index.js').main()
     for (let i = 0; i < 20 && !order.includes('login:token'); i++) await new Promise(resolve => setTimeout(resolve, 5))
+    // Read before the environment is restored: main() must not have loaded a SENTRY_URI from a .env.
+    sentryUri = process.env.SENTRY_URI
   } finally {
     process.chdir(cwd)
     fs.rmSync(dir, { recursive: true, force: true })
@@ -115,7 +118,7 @@ test('main() registers the error handlers and starts the bot', async () => {
       }
     }
   }
-  assert.equal(process.env.SENTRY_URI, undefined)
+  assert.equal(sentryUri, undefined)
   assert.ok(order.includes('login:token'))
   assert.deepEqual(added.sort(), ['uncaughtException', 'unhandledRejection'])
 })

@@ -16,7 +16,7 @@ stub('bot/utils/cacheGuild.js', async () => {})
 const send = require('../src/bot/modules/webhooksender')
 const { botLogChannels } = require('../src/bot/modules/logChannels')
 
-function setup ({ memberCount = 50, fetchWebhooks, channelCached = true, fetchChannel } = {}) {
+function setup ({ memberCount = 50, fetchWebhooks, channelCached = true, fetchChannel, available = true } = {}) {
   send.reset()
   botLogChannels.reset()
   dbCleared.length = 0
@@ -39,7 +39,7 @@ function setup ({ memberCount = 50, fetchWebhooks, channelCached = true, fetchCh
   global.bot = {
     user: { id: 'bot', username: 'Logger', tag: 'Logger#1234', displayAvatarURL: () => 'https://cdn/bot.png' },
     application: { id: 'bot' },
-    guilds: { cache: new Map([['g1', { id: 'g1', available: true, memberCount, voiceStates: { cache: new Map() } }]]) },
+    guilds: { cache: new Map([['g1', { id: 'g1', available, memberCount, voiceStates: { cache: new Map() } }]]) },
     channels: {
       cache: new Map(channelCached ? [['c1', channel]] : []),
       fetch: async id => fetchChannel ? fetchChannel(id) : channel
@@ -76,6 +76,16 @@ test('a deleted log channel (gone from the cache, Unknown Channel from Discord) 
   assert.deepEqual(dbCleared, [['g1', 'c1']])
   assert.equal(eventLogs.guildBanAdd, '')
   assert.equal(redis.has('webhook-c1'), false)
+  assert.equal(posts.length, 0)
+})
+
+test('while the server is unavailable, a log channel missing from the cache is not checked or cleared', async () => {
+  let fetched = 0
+  const { posts, eventLogs } = setup({ available: false, channelCached: false, fetchChannel: async () => { fetched++; throw Object.assign(new Error('Unknown Channel'), { code: 10003 }) } })
+  await send(pkg)
+  assert.equal(fetched, 0)
+  assert.deepEqual(dbCleared, [])
+  assert.equal(eventLogs.guildBanAdd, 'c1')
   assert.equal(posts.length, 0)
 })
 

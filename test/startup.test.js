@@ -1,5 +1,19 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
+
+// The real logger calls Sentry, and generateDB loads the checkout's .env, which may set SENTRY_URI.
+// Sentry is replaced first, so no test run sends a real event.
+const sentryCalls = []
+require.cache[require.resolve('@sentry/node')] = {
+  id: require.resolve('@sentry/node'),
+  filename: require.resolve('@sentry/node'),
+  loaded: true,
+  exports: {
+    init: (...args) => sentryCalls.push(['init', ...args]),
+    captureMessage: (...args) => sentryCalls.push(['captureMessage', ...args]),
+    captureException: (...args) => sentryCalls.push(['captureException', ...args])
+  }
+}
 const { poolConfig } = require('../src/miscellaneous/generateDB')
 
 test('table creation uses the configured database and port, and gives up on a silent host in 10 s', () => {
@@ -27,6 +41,7 @@ test('logger.fatal shuts down through the bot (saving buffered messages) with ex
     delete global.shutdown
   }
   assert.deepEqual(calls, [['Fatal error', { exitCode: 1 }]])
+  assert.ok(sentryCalls.some(([name]) => name === 'captureMessage'), 'the stub, not the real Sentry, got the report')
 })
 
 const { startBot } = require('../src/bot/startup')

@@ -7,12 +7,14 @@
 
 const UNKNOWN_CHANNEL = 10003
 
-// Forgets a log channel that no longer exists: its cached webhook, and every event logged to it.
+// Forgets a log channel that no longer exists: its cached webhook, and every event logged to it. The
+// database goes first: if it fails, the cached settings still name the channel, so a later event checks
+// again and the clear is retried.
 function createLogChannelClearer ({ client, webhookCache, clearEventByID }) {
   return async function clearLogChannel (guildId, channelId) {
     await webhookCache.deleteWebhook(channelId)
-    client.guildSettingsCache[guildId]?.clearEventByID(channelId)
     await clearEventByID(guildId, channelId)
+    client.guildSettingsCache[guildId]?.clearEventByID(channelId)
   }
 }
 
