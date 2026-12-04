@@ -1,5 +1,6 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
+const util = require('node:util')
 const { DiscordAPIError, HTTPError, PermissionFlagsBits, PermissionsBitField, Routes } = require('discord.js')
 const { createSender, createLogChannelClearer, isBusy, parseHook } = require('../src/bot/modules/webhooksender')
 const { fakeLogger } = require('./helpers')
@@ -13,14 +14,18 @@ const settingsWith = (eventLogs, disabled = []) => ({
 // A real REST error, as @discordjs/rest throws it. Its url holds the webhook token.
 const apiError = (code, status = 404) => new DiscordAPIError({ code, message: 'Unknown Webhook' }, code, status, 'POST', 'https://discord.com/api/v10/webhooks/h1/SECRET-TOKEN', { files: undefined, body: {} })
 
-function setup ({ settings = settingsWith({ guildBanAdd: 'c1' }), cached = 'h1|tok', perms = ALL, channelExists = true, post, guild = {} } = {}) {
+function setup ({ settings = settingsWith({ guildBanAdd: 'c1' }), cached = 'h1|tok', perms = ALL, channelExists = true, post, guild = {}, fetchChannel } = {}) {
+  let t = 0
   const posts = []
-  const calls = { cacheGuild: [], ensure: [], deleted: [], queued: [], stats: [] }
+  const calls = { cacheGuild: [], ensure: [], deleted: [], queued: [], stats: [], fetched: [], cleared: [] }
   const channel = { id: 'c1', permissionsFor: () => new PermissionsBitField(perms) }
   const client = {
     user: { id: 'bot', username: 'Logger', tag: 'Logger#1234', displayAvatarURL: () => 'https://cdn/bot.png' },
     guilds: { cache: new Map([['g1', { id: 'g1', memberCount: 50, voiceStates: { cache: new Map() }, ...guild }]]) },
-    channels: { cache: new Map(channelExists ? [['c1', channel]] : []) },
+    channels: {
+      cache: new Map(channelExists ? [['c1', channel]] : []),
+      fetch: async id => { calls.fetched.push(id); return fetchChannel ? fetchChannel(channel) : channel }
+    },
     guildSettingsCache: settings ? { g1: settings } : {},
     rest: {
       post: async (route, options) => {
@@ -37,12 +42,15 @@ function setup ({ settings = settingsWith({ guildBanAdd: 'c1' }), cached = 'h1|t
       deleteWebhook: async id => { calls.deleted.push(id); hookCache = null }
     },
     ensureWebhook: async (g, c) => { calls.ensure.push([g.id, c.id]); return { id: 'h2', token: 'tok2' } },
+    clearLogChannel: async (...args) => calls.cleared.push(args),
+    retryDelayMs: 1000,
+    now: () => t,
     cacheGuild: async id => { calls.cacheGuild.push(id); client.guildSettingsCache[id] = settingsWith({ guildBanAdd: 'c1' }) },
     logger: fakeLogger(),
     stats: { incrementGuild: id => calls.stats.push(['guild', id]), incrementEvent: e => calls.stats.push(['event', e]), incrementMisc: m => calls.stats.push(['misc', m]) },
     bulkQueue: (hook, embeds, ctx) => calls.queued.push({ hook, embeds, ctx })
   })
-  return { send, posts, calls, client }
+  return { send, posts, calls, client, advance: ms => { t += ms } }
 }
 const pkg = (extra = {}) => ({ guildID: 'g1', eventName: 'guildBanAdd', embeds: [{ description: 'banned' }], ...extra })
 
@@ -83,13 +91,39 @@ test('nothing is sent when the event has no log channel or is disabled', async (
   }
 })
 
-test('a log channel missing from the cache is skipped, and its setting is kept', async () => {
+test('in an unavailable server, a log channel missing from the cache is skipped and kept', async () => {
   const settings = settingsWith({ guildBanAdd: 'c1' })
-  const { send, posts, calls } = setup({ settings, channelExists: false })
+  const { send, posts, calls } = setup({ settings, channelExists: false, guild: { available: false } })
   await send(pkg())
   assert.equal(posts.length, 0)
-  assert.equal(calls.ensure.length, 0)
-  assert.equal(settings.getEventByName('guildBanAdd'), 'c1')
+  assert.deepEqual(calls.fetched, [])
+  assert.deepEqual(calls.cleared, [])
+})
+
+test('a log channel missing from the cache is cleared once Discord confirms it is gone', async () => {
+  const { send, posts, calls } = setup({ channelExists: false, guild: { available: true }, fetchChannel: () => { throw apiError(10003) } })
+  await send(pkg())
+  assert.deepEqual(calls.fetched, ['c1'])
+  assert.deepEqual(calls.cleared, [['g1', 'c1']])
+  assert.equal(posts.length, 0)
+})
+
+test('a log channel that exists after all (a stale cache) gets the log', async () => {
+  const { send, posts, calls } = setup({ channelExists: false, guild: { available: true } })
+  await send(pkg())
+  assert.deepEqual(calls.cleared, [])
+  assert.equal(posts.length, 1)
+})
+
+test('when Discord cannot confirm, the setting is kept and Discord is not asked again for a while', async () => {
+  const { send, calls, advance } = setup({ channelExists: false, guild: { available: true }, fetchChannel: () => { throw Object.assign(new Error('Bad Gateway'), { status: 502 }) } })
+  await send(pkg())
+  await send(pkg())
+  assert.deepEqual(calls.fetched, ['c1'])
+  assert.deepEqual(calls.cleared, [])
+  advance(1001)
+  await send(pkg())
+  assert.deepEqual(calls.fetched, ['c1', 'c1'])
 })
 
 test('nothing is sent without Manage Webhooks and View Audit Log in the log channel', async () => {
@@ -144,6 +178,7 @@ test('warnings never contain the webhook token', async () => {
       client: { ...client, rest: { post: async () => { throw error } } },
       webhookCache: { getWebhook: async () => 'h1|SECRET-TOKEN', deleteWebhook: async () => {} },
       ensureWebhook: async () => null,
+      clearLogChannel: async () => {},
       cacheGuild: async () => {},
       logger,
       stats: { incrementGuild () {}, incrementEvent () {}, incrementMisc () {} },
@@ -152,8 +187,10 @@ test('warnings never contain the webhook token', async () => {
     await send(pkg())
   }
   assert.equal(logger.calls.warn.length, 2)
-  for (const args of logger.calls.warn) assert.doesNotMatch(args.map(String).join(' '), /SECRET-TOKEN/)
-  assert.match(logger.calls.warn[1][0], /did not answer/)
+  // util.format is how console.log (the real logger) prints its arguments, error objects included.
+  for (const args of logger.calls.warn) assert.doesNotMatch(util.format(...args), /SECRET-TOKEN/)
+  assert.match(logger.calls.warn[0][0], /refused/)
+  assert.match(logger.calls.warn[1][0], /could not be reached/)
 })
 
 test('very busy servers have their logs grouped', async () => {

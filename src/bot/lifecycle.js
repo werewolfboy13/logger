@@ -10,6 +10,7 @@ function setupLifecycle ({
   pgPool,
   redis,
   logger,
+  flushLogs,
   proc = process,
   flushIntervalMs = 60 * 1000,
   timeoutMs = 8000,
@@ -32,7 +33,8 @@ function setupLifecycle ({
       client,
       batcher,
       pgPool,
-      redis
+      redis,
+      flushLogs
     })
   })
 

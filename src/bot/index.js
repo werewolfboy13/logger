@@ -1,11 +1,13 @@
 const Sentry = require('@sentry/node')
 const { missingEnv } = require('./config')
+const { sentryOptions } = require('../miscellaneous/sentryOptions')
+const { isTransient } = require('./discordErrors')
 
-// Errors Discord produces under load that are not worth logging: Missing Permissions (50013), Discord
-// failing (5xx), and requests that timed out (AbortError) or lost their connection.
-const IGNORED_ERRORS = ['global ratelimit', 'hang up']
+// Errors Discord produces under load that are not worth logging: Missing Permissions (50013), and
+// Discord failing, timing out or dropping the connection.
+const IGNORED_ERRORS = ['global ratelimit']
 const isIgnored = e => {
-  if (e?.code === 50013 || e?.status >= 500 || e?.name === 'AbortError') return true
+  if (e?.code === 50013 || isTransient(e)) return true
   const message = e?.message ?? String(e)
   return IGNORED_ERRORS.some(text => message.includes(text))
 }
@@ -18,7 +20,7 @@ async function init () {
   }
 
   if (process.env.SENTRY_URI) {
-    Sentry.init({ dsn: process.env.SENTRY_URI, maxBreadcrumbs: 1 })
+    Sentry.init(sentryOptions({ dsn: process.env.SENTRY_URI, maxBreadcrumbs: 1 }))
   } else {
     global.logger.warn('No Sentry URI provided. Error logging will be restricted to messages only.')
   }
@@ -28,6 +30,7 @@ async function init () {
   // Required here, after the environment check: these modules read it when loaded.
   const { createClient } = require('./client')
   const { setupLifecycle } = require('./lifecycle')
+  const sendLog = require('./modules/webhooksender')
   const { startBot } = require('./startup')
   const { generateTables } = require('../miscellaneous/generateDB')
   const cacheGuildInfo = require('./utils/cacheGuildSettings')
@@ -41,7 +44,7 @@ async function init () {
   client.ignoredChannels = []
   client.guildSettingsCache = {}
 
-  const { shutdown } = setupLifecycle({ client, batcher, pgPool, redis: global.redis, logger: global.logger })
+  const { shutdown } = setupLifecycle({ client, batcher, pgPool, redis: global.redis, logger: global.logger, flushLogs: sendLog.flushQueued })
   // Other code (logger.fatal, a failed startup) shuts down through this too.
   global.shutdown = shutdown
 

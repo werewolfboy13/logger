@@ -1,12 +1,14 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
+const util = require('node:util')
+const { DiscordAPIError } = require('discord.js')
 const { Collection, PermissionFlagsBits, PermissionsBitField } = require('discord.js')
 const { createWebhookCacher } = require('../src/bot/modules/guildWebhookCacher')
 const { fakeLogger } = require('./helpers')
 
 const apiError = code => Object.assign(new Error('api'), { code })
 
-function setup ({ hooks = [], perms = [PermissionFlagsBits.ManageWebhooks], fetchError, createError } = {}) {
+function setup ({ hooks = [], perms = [PermissionFlagsBits.ManageWebhooks], fetchError, createError, logger = fakeLogger() } = {}) {
   let t = 0
   const calls = { fetch: 0, create: [], cached: [], cleared: [] }
   const channel = {
@@ -28,7 +30,7 @@ function setup ({ hooks = [], perms = [PermissionFlagsBits.ManageWebhooks], fetc
     client: { user: { id: 'bot' }, application: { id: 'app' } },
     webhookCache: { setWebhook: async (...args) => calls.cached.push(args) },
     clearLogChannel: async (...args) => calls.cleared.push(args),
-    logger: fakeLogger(),
+    logger,
     avatar: 'data:image/png;base64,AAAA',
     retryDelayMs: 1000,
     now: () => t
@@ -96,4 +98,13 @@ test('nothing is fetched without Manage Webhooks', async () => {
   const { ensure, channel, guild, calls } = setup({ perms: [] })
   assert.equal(await ensure(guild, channel), null)
   assert.equal(calls.fetch, 0)
+})
+
+test('a failed lookup is logged without any webhook token', async () => {
+  const logger = fakeLogger()
+  const error = new DiscordAPIError({ code: 30007, message: 'Maximum number of webhooks reached (15)' }, 30007, 400, 'POST', 'https://discord.com/api/v10/webhooks/h1/SECRET-TOKEN', { body: {} })
+  const { ensure, channel, guild } = setup({ createError: error, logger })
+  await ensure(guild, channel)
+  assert.equal(logger.calls.warn.length, 1)
+  assert.doesNotMatch(util.format(...logger.calls.warn[0]), /SECRET-TOKEN/)
 })

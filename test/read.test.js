@@ -8,15 +8,34 @@ const stub = (relative, exports) => {
   require.cache[file] = { id: file, filename: file, loaded: true, exports }
 }
 
-test('a server without settings gets them created from discord.js\'s guild cache', async () => {
+function setup ({ guilds = [], insertWorks = true } = {}) {
   const rows = []
-  const created = []
-  stub('db/clients/postgres.js', { query: async (sql, [id]) => ({ rows: rows.filter(r => r.id === id) }) })
-  stub('db/interfaces/postgres/create.js', { createGuild: async guild => { created.push(guild.id); rows.push({ id: guild.id }) } })
-  global.bot = { guilds: { cache: new Map([['g1', { id: 'g1' }]]) } }
-  const { getGuild } = require('../src/db/interfaces/postgres/read')
+  const calls = { select: 0, created: [] }
+  stub('db/clients/postgres.js', { query: async (sql, [id]) => { calls.select++; return { rows: rows.filter(r => r.id === id) } } })
+  stub('db/interfaces/postgres/create.js', { createGuild: async guild => { calls.created.push(guild.id); if (insertWorks) rows.push({ id: guild.id }) } })
+  global.bot = { guilds: { cache: new Map(guilds.map(g => [g.id, g])) } }
+  const file = require.resolve('../src/db/interfaces/postgres/read')
+  delete require.cache[file]
+  return { getGuild: require(file).getGuild, calls }
+}
+
+test('a server without settings gets them created from discord.js\'s guild cache', async () => {
+  const { getGuild, calls } = setup({ guilds: [{ id: 'g1', available: true, ownerId: 'o1' }] })
   assert.deepEqual(await getGuild('g1'), { id: 'g1' })
-  assert.deepEqual(created, ['g1'])
+  assert.deepEqual(calls.created, ['g1'])
   assert.equal(await getGuild('not-a-member'), undefined)
-  delete global.bot
+})
+
+test('an unavailable server, or one whose owner is unknown, gets no settings created', async () => {
+  const { getGuild, calls } = setup({ guilds: [{ id: 'g1', available: false }, { id: 'g2', available: true, ownerId: null }] })
+  assert.equal(await getGuild('g1'), undefined)
+  assert.equal(await getGuild('g2'), undefined)
+  assert.deepEqual(calls.created, [])
+})
+
+test('when creating the settings fails, it gives up instead of retrying forever', async () => {
+  const { getGuild, calls } = setup({ guilds: [{ id: 'g1', available: true, ownerId: 'o1' }], insertWorks: false })
+  assert.equal(await getGuild('g1'), undefined)
+  assert.equal(calls.created.length, 1)
+  assert.equal(calls.select, 2)
 })

@@ -119,6 +119,21 @@ test('saving runs a second time, and a failed first try is not an error', async 
   assert.equal(tries, 2)
 })
 
+test('waiting logs are sent after the disconnect and before the save, within a limit', async () => {
+  const { calls, parts } = botParts()
+  parts.flushLogs = async () => calls.push('logs')
+  for (const step of shutdownSteps(parts)) await step.run()
+  assert.deepEqual(calls, ['timers', 'discord', 'logs', 'flush', 'flush', 'postgres', 'redis.quit'])
+
+  const stuck = botParts()
+  stuck.parts.flushLogs = () => new Promise(() => {})
+  const run = (async () => { for (const step of shutdownSteps({ ...stuck.parts, flushLogsMs: 20 })) await step.run() })()
+  let timer
+  const deadline = new Promise((resolve, reject) => { timer = setTimeout(() => reject(new Error('stuck sending logs')), 1000) })
+  await Promise.race([run, deadline]).finally(() => clearTimeout(timer))
+  assert.equal(stuck.calls.at(-1), 'redis.quit')
+})
+
 test('a save that fails twice fails the step, so the bot exits with code 1', async () => {
   const { parts } = botParts()
   parts.batcher.flush = async () => { throw new Error('db down') }

@@ -60,10 +60,14 @@ const delay = ms => new Promise(resolve => { const t = setTimeout(resolve, ms); 
 // The bot's shutdown steps, in order. Discord goes first, so no message arrives after the buffer is
 // saved. Disconnecting waits for Discord to answer the close, which on a silent connection can take
 // longer than the whole shutdown, so it gets disconnectMs before the save goes ahead anyway.
-function shutdownSteps ({ stopTimers, client, batcher, pgPool, redis, disconnectMs = 2000 }) {
+//
+// flushLogs sends the logs waiting to be grouped (busy servers). Webhook posts need no bot login, so this
+// works after the disconnect; it gets flushLogsMs.
+function shutdownSteps ({ stopTimers, client, batcher, pgPool, redis, flushLogs, disconnectMs = 2000, flushLogsMs = 1500 }) {
   return [
     { name: 'stop timers', run: async () => stopTimers() },
     { name: 'disconnect from Discord', run: () => Promise.race([client.destroy(), delay(disconnectMs)]) },
+    { name: 'send waiting logs', run: () => flushLogs && Promise.race([flushLogs(), delay(flushLogsMs)]) },
     {
       name: 'save buffered messages',
       // The first flush may join a timed one that is already running, which does not see rows a

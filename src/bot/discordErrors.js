@@ -29,4 +29,14 @@ function loginGuidance (error) {
   return match?.[1] ?? FATAL_CLOSE_CODES[Number(error?.code)] ?? 'Check the network connection to Discord and the settings above.'
 }
 
-module.exports = { FATAL_CLOSE_CODES, loginGuidance }
+// Network codes of a request that failed on the way (undici, which discord.js uses, and Node).
+const CONNECTION_CODES = ['UND_ERR_SOCKET', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT', 'ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'EAI_AGAIN', 'EPIPE']
+
+// True when Discord failed (5xx), the request timed out (AbortError) or the connection dropped, as
+// opposed to Discord refusing the request.
+function isTransient (e) {
+  if (!e) return false
+  return e.status >= 500 || e.name === 'AbortError' || CONNECTION_CODES.includes(e.code) || CONNECTION_CODES.includes(e.cause?.code)
+}
+
+module.exports = { FATAL_CLOSE_CODES, loginGuidance, isTransient }

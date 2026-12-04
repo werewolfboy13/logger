@@ -1,10 +1,9 @@
 const chalk = require('chalk')
 const Sentry = require('@sentry/node')
+const { sentryOptions } = require('./sentryOptions')
 
 if (process.env.SENTRY_URI) {
-  Sentry.init({
-    dsn: process.env.SENTRY_URI
-  })
+  Sentry.init(sentryOptions({ dsn: process.env.SENTRY_URI }))
 }
 
 module.exports = {

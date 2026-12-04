@@ -1,11 +1,13 @@
 const { Routes } = require('discord.js')
 const { EVENTS_USING_AUDITLOGS } = require('../utils/constants')
 const { hasChannelPerms } = require('../utils/permissions')
+const { isTransient } = require('../discordErrors')
 const { formatUser, avatarOf } = require('../utils/formatUser')
 const { createBulkQueue } = require('./bulkqueue')
 const { createWebhookCacher } = require('./guildWebhookCacher')
 
 const UNKNOWN_WEBHOOK = 10015
+const UNKNOWN_CHANNEL = 10003
 const DEFAULT_COLOR = 3553599
 
 // Events counted per guild but not per event name.
@@ -17,7 +19,39 @@ const NOT_COUNTED = ['disconnect', 'error', 'interactionCreate', 'inviteCreate',
 //
 // Logs are dropped, not retried, when Discord fails: they are notifications, and a backlog after an
 // outage would flood the channel.
-function createSender ({ client, webhookCache, ensureWebhook, cacheGuild, logger, stats, bulkQueue, busy = isBusy }) {
+function createSender ({
+  client,
+  webhookCache,
+  ensureWebhook,
+  clearLogChannel,
+  cacheGuild,
+  logger,
+  stats,
+  bulkQueue,
+  busy = isBusy,
+  retryDelayMs = 60 * 1000,
+  now = () => Date.now()
+}) {
+  const checkedUntil = new Map()
+
+  // The log channel is not in the cache. In an available server that means it was deleted (discord.js
+  // drops deleted channels from the cache); Discord confirms before the setting is cleared. Returns the
+  // channel if it does exist after all.
+  async function confirmChannel (guild, channelId) {
+    if (!guild.available || now() < (checkedUntil.get(channelId) ?? 0)) return null
+    try {
+      return await client.channels.fetch(channelId)
+    } catch (e) {
+      if (e?.code === UNKNOWN_CHANNEL) {
+        logger.warn(`Log channel ${channelId} in ${guild.id} no longer exists; clearing it from the settings.`)
+        await clearLogChannel(guild.id, channelId)
+      } else {
+        checkedUntil.set(channelId, now() + retryDelayMs)
+      }
+      return null
+    }
+  }
+
   async function deliver (hook, embeds, ctx, retried = false) {
     try {
       await client.rest.post(Routes.webhook(hook.id, hook.token), {
@@ -43,7 +77,7 @@ function createSender ({ client, webhookCache, ensureWebhook, cacheGuild, logger
         return
       }
       // Only the code and text: the error's URL holds the webhook token.
-      const what = e?.status >= 500 || e?.name === 'AbortError' ? 'Discord did not answer' : 'Discord refused it'
+      const what = isTransient(e) ? 'Discord could not be reached' : 'Discord refused it'
       logger.warn(`A ${ctx.eventName} log for ${ctx.guild.id} was not sent (${what}): ${e?.code ?? e?.status ?? ''} ${e?.message ?? e}`)
     }
   }
@@ -62,9 +96,7 @@ function createSender ({ client, webhookCache, ensureWebhook, cacheGuild, logger
     const channelId = settings.getEventByName(pkg.eventName)
     if (!channelId || settings.eventIsDisabled(pkg.eventName)) return
 
-    // A channel missing from the cache is not proof it was deleted (the server may be unavailable),
-    // so the setting stays; the webhook lookup clears it if Discord says the channel is gone.
-    const channel = client.channels.cache.get(channelId)
+    const channel = client.channels.cache.get(channelId) ?? await confirmChannel(guild, channelId)
     if (!channel) return
     if (!hasChannelPerms(channel, client.user.id, ['manageWebhooks', 'viewAuditLog'])) return
 
@@ -116,10 +148,11 @@ function send (pkg) {
   if (!defaultSender) {
     const client = global.bot
     const webhookCache = require('./webhookcache')
+    const clearLogChannel = createLogChannelClearer({ client, webhookCache, clearEventByID: require('../../db/interfaces/postgres/update').clearEventByID })
     const ensureWebhook = createWebhookCacher({
       client,
       webhookCache,
-      clearLogChannel: createLogChannelClearer({ client, webhookCache, clearEventByID: require('../../db/interfaces/postgres/update').clearEventByID }),
+      clearLogChannel,
       logger: global.logger,
       stats: require('./statAggregator'),
       avatar: require('../utils/webhookAvatar')
@@ -128,6 +161,7 @@ function send (pkg) {
       client,
       webhookCache,
       ensureWebhook,
+      clearLogChannel,
       cacheGuild: require('../utils/cacheGuild'),
       logger: global.logger,
       stats: require('./statAggregator')
@@ -135,6 +169,11 @@ function send (pkg) {
   }
   return defaultSender(pkg)
 }
+
+// Sends the logs waiting to be grouped; the bot calls it on shutdown.
+send.flushQueued = () => defaultSender?.flushQueued()
+// Forgets the built sender (tests).
+send.reset = () => { defaultSender = null }
 
 module.exports = send
 module.exports.createSender = createSender

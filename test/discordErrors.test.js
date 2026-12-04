@@ -33,3 +33,13 @@ test('anything else gets general advice', () => {
   assert.match(loginGuidance(new Error('getaddrinfo EAI_AGAIN discord.com')), /network/)
   assert.match(loginGuidance(undefined), /network/)
 })
+
+test('failures on Discord\'s side or on the way count as transient, refusals do not', () => {
+  const { isTransient } = require('../src/bot/discordErrors')
+  assert.equal(isTransient({ status: 503 }), true)
+  assert.equal(isTransient({ name: 'AbortError' }), true)
+  assert.equal(isTransient({ code: 'UND_ERR_SOCKET' }), true)
+  assert.equal(isTransient({ cause: { code: 'ECONNREFUSED' } }), true)
+  assert.equal(isTransient({ code: 50035, status: 400 }), false)
+  assert.equal(isTransient(undefined), false)
+})

@@ -7,16 +7,16 @@ async function getAllGuilds () {
   return doc.rows
 }
 
+// A server's settings. A server the bot is in that has none gets them created, once: if that fails
+// (or the server is unavailable, so its owner is unknown), this returns undefined instead of retrying.
 async function getGuild (guildID) {
-  const doc = await pool.query('SELECT * FROM guilds WHERE id=$1;', [guildID])
-  if (doc.rows.length === 0) {
-    const guild = global.bot.guilds.cache.get(guildID)
-    if (guild) {
-      await createGuild(guild)
-      return await getGuild(guildID)
-    }
-  }
-  return doc.rows[0]
+  const select = () => pool.query('SELECT * FROM guilds WHERE id=$1;', [guildID])
+  const doc = await select()
+  if (doc.rows.length > 0) return doc.rows[0]
+  const guild = global.bot.guilds.cache.get(guildID)
+  if (!guild?.available || !guild.ownerId) return undefined
+  await createGuild(guild)
+  return (await select()).rows[0]
 }
 
 async function getMessagesByAuthor (userID) {
