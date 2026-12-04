@@ -27,7 +27,7 @@ async function init () {
 
   // Required here, after the environment check: these modules read it when loaded.
   const { createClient } = require('./client')
-  const { createShutdown } = require('./shutdown')
+  const { createShutdown, shutdownSteps } = require('./shutdown')
   const { startHeartbeat } = require('./heartbeat')
   const { generateTables } = require('../miscellaneous/generateDB')
   const cacheGuildInfo = require('./utils/cacheGuildSettings')
@@ -41,22 +41,37 @@ async function init () {
   client.ignoredChannels = []
   client.guildSettingsCache = {}
 
-  const heartbeat = startHeartbeat({ client, logger: global.logger })
+  // Write buffered messages every minute, so a quiet server's messages do not wait for a full batch.
+  const flushTimer = setInterval(() => {
+    batcher.flush().catch(e => global.logger.error('Saving buffered messages failed, will retry:', e))
+  }, 60 * 1000)
+  flushTimer.unref()
 
+  let heartbeat = null
   const shutdown = createShutdown({
     logger: global.logger,
     // Docker waits stop_grace_period (set longer than this in compose) before killing the process.
     timeoutMs: 8000,
-    steps: [
-      { name: 'stop heartbeat', run: async () => heartbeat.stop() },
-      { name: 'save buffered messages', run: () => batcher.flush() },
-      { name: 'disconnect from Discord', run: () => client.destroy() },
-      { name: 'close Postgres', run: () => new Promise(resolve => pgPool.end(resolve)) },
-      { name: 'close Redis', run: () => global.redis.quit() }
-    ]
+    steps: shutdownSteps({
+      stopTimers: () => { clearInterval(flushTimer); heartbeat?.stop() },
+      client,
+      batcher,
+      pgPool,
+      redis: global.redis
+    })
   })
-  process.once('SIGTERM', () => shutdown('SIGTERM'))
-  process.once('SIGINT', () => shutdown('SIGINT'))
+  // Other code (logger.fatal) shuts down through this too.
+  global.shutdown = shutdown
+  // on, not once: a second signal must reach shutdown(), which ignores it, instead of killing the
+  // process mid-save.
+  process.on('SIGTERM', () => shutdown('SIGTERM'))
+  process.on('SIGINT', () => shutdown('SIGINT'))
+
+  heartbeat = startHeartbeat({
+    client,
+    logger: global.logger,
+    onDead: () => shutdown('No Discord connection', { exitCode: 1 })
+  })
 
   await generateTables()
   await cacheGuildInfo()
@@ -81,5 +96,6 @@ process.on('uncaughtException', e => {
 
 init().catch(e => {
   global.logger.error_nosentry('Startup failed:', e)
-  process.exit(1)
+  if (global.shutdown) global.shutdown('Startup failed', { exitCode: 1 })
+  else process.exit(1)
 })

@@ -11,7 +11,9 @@ async function generateTables () {
     host: process.env.PGHOST,
     database: process.env.PGDATABASE || 'logger',
     password: process.env.PGPASSWORD,
-    port: process.env.PGPORT ? Number.parseInt(process.env.PGPORT, 10) : 5432
+    port: process.env.PGPORT ? Number.parseInt(process.env.PGPORT, 10) : 5432,
+    // Fail in 10 s, not after the operating system's TCP timeout, when the host drops packets.
+    connectionTimeoutMillis: 10000
   })
   loggerDB.on('error', e => {
     console.error('Postgres error while generating the database structure', e)

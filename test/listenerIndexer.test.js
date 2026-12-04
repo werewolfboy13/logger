@@ -28,3 +28,14 @@ test('a server log without settingsName is an error', () => {
   assert.throws(() => listenerIndexer(dir), /no settingsName/)
   fs.rmSync(dir, { recursive: true })
 })
+
+test('the real events folder loads: the ported events register, the rest are skipped', () => {
+  process.env.AES_KEY = process.env.AES_KEY || 'test-key'
+  const { ported, skipped } = listenerIndexer()
+  const { Events } = require('discord.js')
+  assert.deepEqual(ported.map(e => e.on).sort(), [
+    Events.ClientReady, Events.Error, Events.ShardDisconnect, Events.ShardReady,
+    Events.ShardReconnecting, Events.ShardResume, Events.Warn
+  ].sort())
+  assert.ok(skipped.length > 0)
+})

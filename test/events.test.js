@@ -12,7 +12,6 @@ const PORTED = {
   'shardResume.js': Events.ShardResume,
   'shardDisconnect.js': Events.ShardDisconnect,
   'shardReconnecting.js': Events.ShardReconnecting,
-  'invalidated.js': Events.Invalidated,
   'warn.js': Events.Warn,
   'error.js': Events.Error
 }
@@ -31,7 +30,8 @@ test('the ported lifecycle events listen to the right discord.js events', () => 
 test('the eris-only events are gone', () => {
   const fs = require('fs')
   const files = fs.readdirSync(require('path').join(__dirname, '..', 'src', 'bot', 'events'))
-  for (const gone of ['shardPreReady.js', 'disconnect.js', 'debug.js']) {
+  // invalidated: discord.js 14 never emits it; fatal closes arrive as shardDisconnect.
+  for (const gone of ['shardPreReady.js', 'disconnect.js', 'debug.js', 'invalidated.js']) {
     assert.ok(!files.includes(gone), gone)
   }
 })
@@ -51,17 +51,26 @@ test('shard events log with discord.js argument order', async () => {
   assert.match(global.logger.calls.info[0][0], /Shard 1 has resumed, replaying 17 events/)
 })
 
-test('an invalidated session exits 1 so the container restarts', async () => {
+test('a disconnect that discord.js will not recover from says what to fix', async () => {
+  global.logger = fakeLogger()
+  const sent = []
+  global.webhook = { warn: () => {}, error: m => sent.push(m), generic: () => {} }
+  await load('shardDisconnect.js').handle({ code: 4014 }, 0)
+  assert.match(global.logger.calls.error[0][0], /code 4014.*Message Content Intent/)
+  assert.equal(sent.length, 1)
+  assert.equal(global.logger.calls.warn.length, 0)
+})
+
+test('shard ready sets the real presence again (a fresh login shows the booting one)', async () => {
   global.logger = fakeLogger()
   global.webhook = { warn: () => {}, error: () => {}, generic: () => {} }
-  const mod = load('invalidated.js')
-  const exits = []
-  const realExit = mod.exit
-  mod.exit = code => exits.push(code)
+  const presences = []
+  global.bot = { user: { setPresence: p => presences.push(p) }, guilds: { cache: { size: 7 } } }
   try {
-    await mod.handle()
+    await load('shardReady.js').handle(0)
   } finally {
-    mod.exit = realExit
+    delete global.bot
   }
-  assert.deepEqual(exits, [1])
+  assert.equal(presences.length, 1)
+  assert.equal(presences[0].activities[0].name, 'Use /help | In 7 servers')
 })

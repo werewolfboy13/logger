@@ -11,7 +11,8 @@ function setup ({ settings, channelPerms = ALL, channelExists = true } = {}) {
   const client = new EventEmitter()
   client.user = { id: 'bot' }
   client.guildSettingsCache = {}
-  const logChannel = { permissionsFor: () => new PermissionsBitField(channelPerms) }
+  const permChecks = []
+  const logChannel = { permissionsFor: id => { permChecks.push(id); return new PermissionsBitField(channelPerms) } }
   client.channels = { cache: new Map(channelExists ? [['log1', logChannel]] : []) }
   const cached = []
   const cacheGuild = async id => {
@@ -20,7 +21,7 @@ function setup ({ settings, channelPerms = ALL, channelExists = true } = {}) {
   }
   const logger = fakeLogger()
   const register = createEventRegistrar({ client, cacheGuild, logger })
-  return { client, register, cached, logger }
+  return { client, register, cached, logger, permChecks }
 }
 
 const settingsWith = (eventLogs, disabled = []) => ({
@@ -71,20 +72,41 @@ test('a server log runs when a log channel is set and the bot has the permission
   assert.deepEqual(calls, [[ban]])
 })
 
-test('a server log is skipped when no log channel is set', async () => {
-  const { client, register } = setup({ settings: settingsWith({ guildBanAdd: '' }) })
+test('a server log is skipped, without looking up permissions, when no log channel is set', async () => {
+  // Even a channel that exists and allows everything must not be used when the setting is empty.
+  const { client, register, permChecks } = setup({ settings: settingsWith({ guildBanAdd: '' }) })
+  client.channels.cache.set('', client.channels.cache.get('log1'))
   const calls = []
   register(guildEvent(calls))
   await emit(client, 'guildBanAdd', { guild: { id: 'g1' } })
   assert.deepEqual(calls, [])
+  assert.deepEqual(permChecks, [])
 })
 
 test('a server log is skipped when the log channel no longer exists', async () => {
-  const { client, register } = setup({ settings: settingsWith({ guildBanAdd: 'log1' }), channelExists: false })
+  const { client, register, logger } = setup({ settings: settingsWith({ guildBanAdd: 'log1' }), channelExists: false })
   const calls = []
   register(guildEvent(calls))
   await emit(client, 'guildBanAdd', { guild: { id: 'g1' } })
   assert.deepEqual(calls, [])
+  assert.equal(logger.calls.error.length, 0)
+})
+
+test('a server log is skipped, without errors, when the server has no settings', async () => {
+  const { client, register, cached, logger } = setup({ settings: undefined })
+  const calls = []
+  register(guildEvent(calls))
+  await emit(client, 'guildBanAdd', { guild: { id: 'g1' } })
+  assert.deepEqual(cached, ['g1'])
+  assert.deepEqual(calls, [])
+  assert.equal(logger.calls.error.length, 0)
+})
+
+test('the bot\'s own permissions are checked, in the log channel', async () => {
+  const { client, register, permChecks } = setup({ settings: settingsWith({ guildBanAdd: 'log1' }) })
+  register(guildEvent([]))
+  await emit(client, 'guildBanAdd', { guild: { id: 'g1' } })
+  assert.deepEqual(permChecks, ['bot'])
 })
 
 test('a server log is skipped without Manage Webhooks or View Audit Log', async () => {

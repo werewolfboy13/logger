@@ -60,6 +60,59 @@ test('flush with nothing buffered writes nothing', async () => {
   assert.equal(pool.queries.length, 0)
 })
 
+test('rows whose insert fails stay buffered, in order, for the next try', async () => {
+  let fail = true
+  const written = []
+  const pool = {
+    getPostgresClient: async () => ({
+      query: async sql => { if (fail) throw new Error('db down'); written.push(sql) },
+      release: () => {}
+    })
+  }
+  const b = createBatcher({ pool, aes, size: '10' })
+  for (const id of ['1', '2', '3']) await b.addItem(row(id))
+  await assert.rejects(b.flush(), /db down/)
+  assert.equal(b.size(), 3)
+  assert.equal(b.getMessage('1').id, '1')
+  fail = false
+  await b.flush()
+  assert.equal(b.size(), 0)
+  assert.equal(written.length, 1)
+  assert.ok(written[0].indexOf("'1'") < written[0].indexOf("'3'"))
+})
+
+test('flush keeps going until messages that arrive while it writes are saved too', async () => {
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  const queries = []
+  const pool = {
+    getPostgresClient: async () => ({
+      query: async sql => { queries.push(sql); if (queries.length === 1) await gate },
+      release: () => {}
+    })
+  }
+  const b = createBatcher({ pool, aes, size: '10' })
+  await b.addItem(row('1'))
+  const flushing = b.flush()
+  // Arrives while the first write is still running.
+  await b.addItem(row('2'))
+  release()
+  await flushing
+  assert.equal(b.size(), 0)
+  assert.equal(queries.length, 2)
+})
+
+test('a flush while one runs joins it instead of starting another', async () => {
+  const pool = fakePool()
+  const b = createBatcher({ pool, aes, size: '10' })
+  await b.addItem(row('1'))
+  const first = b.flush()
+  const second = b.flush()
+  assert.equal(first, second)
+  await first
+  assert.equal(pool.queries.length, 1)
+})
+
 test('the connection is released even when the insert fails', async () => {
   let released = 0
   const pool = {

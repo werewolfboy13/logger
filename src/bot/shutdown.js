@@ -1,17 +1,20 @@
-// Stops the bot in order when Docker (SIGTERM) or a terminal (SIGINT) asks it to.
+// Stops the bot in order: on SIGTERM (Docker) or SIGINT (a terminal), and when the bot decides to exit
+// (lost connection, fatal error).
 //
-// steps:     [{ name, run }], run in order. A step that throws is logged and the next one still runs.
+// steps:     [{ name, run }], run one after another. A step that throws is logged and the next one
+//            still runs.
 // timeoutMs: if the steps have not finished by then, the process exits anyway, with code 1.
 // exit:      process.exit, replaceable in tests.
 //
-// Returns shutdown(signal). Calling it again while it runs returns the same promise, so a second
-// Ctrl+C does not start a second shutdown.
+// Returns shutdown(reason, { exitCode }). The process exits with exitCode (default 0), or 1 if a step
+// failed. Calling it again while it runs returns the same promise, so a second signal does not start
+// a second shutdown.
 function createShutdown ({ steps, logger, timeoutMs = 8000, exit = code => process.exit(code) }) {
   let running = null
 
-  return function shutdown (signal) {
+  return function shutdown (reason, { exitCode = 0 } = {}) {
     if (running) return running
-    logger.info(`${signal} received, shutting down.`)
+    logger.info(`${reason}: shutting down.`)
 
     running = new Promise(resolve => {
       let finished = false
@@ -38,7 +41,7 @@ function createShutdown ({ steps, logger, timeoutMs = 8000, exit = code => proce
         if (finished) return
         finished = true
         clearTimeout(timer)
-        const code = failed ? 1 : 0
+        const code = failed ? 1 : exitCode
         exit(code)
         resolve(code)
       })()
@@ -48,3 +51,18 @@ function createShutdown ({ steps, logger, timeoutMs = 8000, exit = code => proce
 }
 
 module.exports = { createShutdown }
+
+// The bot's shutdown steps, in order. Discord goes first, so no message arrives after the buffer is
+// saved.
+function shutdownSteps ({ stopTimers, client, batcher, pgPool, redis }) {
+  return [
+    { name: 'stop timers', run: async () => stopTimers() },
+    { name: 'disconnect from Discord', run: () => client.destroy() },
+    { name: 'save buffered messages', run: () => batcher.flush() },
+    { name: 'close Postgres', run: () => new Promise(resolve => pgPool.end(resolve)) },
+    // quit() waits for queued commands, which never finish while Redis is down.
+    { name: 'close Redis', run: async () => { redis.status === 'ready' ? await redis.quit() : redis.disconnect() } }
+  ]
+}
+
+module.exports.shutdownSteps = shutdownSteps

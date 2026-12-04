@@ -12,7 +12,9 @@ module.exports = {
   fatal: (...info) => {
     console.log(chalk`${new Date().toUTCString()} {bold.white.bgRed FATAL}: `, ...info)
     Sentry.captureMessage(info.find(e => e instanceof Error) || info)
-    process.exit()
+    // Shut down cleanly (saving buffered messages) when the bot is running; exit 1 either way.
+    if (global.shutdown) global.shutdown('Fatal error', { exitCode: 1 })
+    else process.exit(1)
   },
   error_nosentry: (...info) => {
     console.log(chalk`${new Date().toUTCString()} {bold.red ERROR(no sentry)}: `, ...info)

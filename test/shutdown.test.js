@@ -3,17 +3,29 @@ const assert = require('node:assert/strict')
 const { createShutdown } = require('../src/bot/shutdown')
 const { fakeLogger } = require('./helpers')
 
-test('runs the steps in order, then exits 0', async () => {
+test('runs the steps one after another, in order, then exits 0', async () => {
   const order = []
   const exits = []
+  const tick = () => new Promise(resolve => setImmediate(resolve))
   const shutdown = createShutdown({
     logger: fakeLogger(),
     exit: code => exits.push(code),
-    steps: ['flush', 'discord', 'postgres', 'redis'].map(name => ({ name, run: async () => { order.push(name) } }))
+    // Each step records its start and end; running them in parallel would interleave these.
+    steps: ['discord', 'flush', 'postgres', 'redis'].map(name => ({
+      name,
+      run: async () => { order.push(`${name}:start`); await tick(); order.push(`${name}:end`) }
+    }))
   })
   assert.equal(await shutdown('SIGTERM'), 0)
-  assert.deepEqual(order, ['flush', 'discord', 'postgres', 'redis'])
+  assert.deepEqual(order, ['discord:start', 'discord:end', 'flush:start', 'flush:end', 'postgres:start', 'postgres:end', 'redis:start', 'redis:end'])
   assert.deepEqual(exits, [0])
+})
+
+test('exits with the requested code when the bot itself decides to stop', async () => {
+  const exits = []
+  const shutdown = createShutdown({ logger: fakeLogger(), exit: code => exits.push(code), steps: [] })
+  assert.equal(await shutdown('No Discord connection', { exitCode: 1 }), 1)
+  assert.deepEqual(exits, [1])
 })
 
 test('a failing step is logged, later steps still run, and the exit code is 1', async () => {
@@ -60,4 +72,32 @@ test('a hanging step does not stop the exit: it exits 1 after the time limit', a
   })
   assert.equal(await shutdown('SIGTERM'), 1)
   assert.deepEqual(exits, [1])
+})
+
+const { shutdownSteps } = require('../src/bot/shutdown')
+
+function botParts ({ redisStatus = 'ready' } = {}) {
+  const calls = []
+  return {
+    calls,
+    parts: {
+      stopTimers: () => calls.push('timers'),
+      client: { destroy: async () => calls.push('discord') },
+      batcher: { flush: async () => calls.push('flush') },
+      pgPool: { end: cb => { calls.push('postgres'); cb() } },
+      redis: { status: redisStatus, quit: async () => calls.push('redis.quit'), disconnect: () => calls.push('redis.disconnect') }
+    }
+  }
+}
+
+test('the bot disconnects from Discord before saving buffered messages', async () => {
+  const { calls, parts } = botParts()
+  for (const step of shutdownSteps(parts)) await step.run()
+  assert.deepEqual(calls, ['timers', 'discord', 'flush', 'postgres', 'redis.quit'])
+})
+
+test('Redis is disconnected, not quit, when it is not connected', async () => {
+  const { calls, parts } = botParts({ redisStatus: 'reconnecting' })
+  for (const step of shutdownSteps(parts)) await step.run()
+  assert.equal(calls.at(-1), 'redis.disconnect')
 })

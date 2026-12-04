@@ -4,6 +4,8 @@ const { ActivityType, Client, GatewayIntentBits, Options, Partials } = require('
 // without connecting.
 function clientOptions () {
   return {
+    // As many shards as Discord recommends; one process runs them all.
+    shards: 'auto',
     intents: [
       GatewayIntentBits.Guilds,
       GatewayIntentBits.GuildVoiceStates,

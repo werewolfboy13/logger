@@ -135,10 +135,11 @@ file people download.
   required variable.
 - Startup: `generateTables` catches its own errors, so a database that can't be reached never stops
   startup. Make it throw, and exit non-zero so the container restarts.
-- Shutdown on SIGTERM and SIGINT, within a time limit:
-  1. Flush the message batch to Postgres. Today a restart loses every buffered message, because
-     `submitBatch` only runs when the batch fills.
-  2. Destroy the Discord client.
+- Shutdown on SIGTERM and SIGINT, and when the bot decides to exit (lost connection, fatal error),
+  within a time limit:
+  1. Destroy the Discord client, so no message arrives after the next step.
+  2. Flush the message batch to Postgres. Today a restart loses every buffered message, because
+     `submitBatch` only runs when the batch fills. The batch is also flushed every minute.
   3. Close the pg pool and Redis.
 - Health check heartbeat and the 5-minute exit (decision 12).
 - Privacy: a scheduled prune of stored messages (`MESSAGE_RETENTION_DAYS`, default 2), since the
