@@ -6,6 +6,28 @@
 
 ## Logger's official instance closed 04/05/2024, but can still be selfhosted and modified by users. 
 
+## Port status (this branch)
+
+This branch is moving Logger from the eris library to discord.js, ahead of a public Docker image
+(`werewolfboy13/logger` on Docker Hub, no login needed). **It is not ready to use yet:** the bot
+starts and stays connected, but logs only what the steps marked done below cover. To run Logger
+today, use the upstream `selfhost` branch, which still uses eris.
+
+| Step | What it covers | Status |
+|---|---|---|
+| 1 | Client, startup, shutdown, health check | Done |
+| 2 | Sending logs through webhooks, caches, how users are shown | Done |
+| 3 | Message logs: deleted, edited, bulk deleted | In progress |
+| 4 | Member, ban, role, channel, server and invite logs | Next |
+| 5 | Voice and emoji logs | Planned |
+| 6 | Slash commands and `/setup`, new `/reset` and `/status` | Planned |
+| 7 | Remove eris | Planned |
+| — | Former Patreon features as normal settings | Planned |
+| — | Docker image, compose file, setup guide, first release | Planned |
+
+The first usable image is planned after step 6, roughly two to three weeks out (as of
+2026-12-04). The full plan is in [docs/plan/PLAN.md](docs/plan/PLAN.md).
+
 Logger is a powerful [Discord](https://discordapp.com) bot meant to give staff members oversight over the various actions taking place in their server. Come talk about it in the server [Logger's Lounge](https://discord.gg/ed7Gaa3).
 
 ## Installation via Docker
