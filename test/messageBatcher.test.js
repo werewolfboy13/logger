@@ -183,3 +183,41 @@ test('buffered messages can be read and updated before they are written', async 
   b.updateMessage('1', 'edited')
   assert.equal(b.getMessage('1').content, 'edited')
 })
+
+// The shutdown save must also cover a write addItem started while a timed flush ran.
+const { shutdownSteps } = require('../src/bot/shutdown')
+
+const tick = () => new Promise(resolve => setImmediate(resolve))
+
+test('the shutdown save also covers an addItem write that started during a running timed flush', async () => {
+  let releaseFirst, releaseSecond
+  const gate1 = new Promise(resolve => { releaseFirst = resolve })
+  const gate2 = new Promise(resolve => { releaseSecond = resolve })
+  let calls = 0
+  const pool = {
+    getPostgresClient: async () => ({
+      query: async () => {
+        const n = ++calls
+        if (n === 1) { await gate1; return }
+        if (n === 2) { await gate2; throw new Error('transient') }
+      },
+      release () {}
+    })
+  }
+  const b = createBatcher({ pool, aes, size: '2', logger: { warn () {}, error () {} } })
+  await b.addItem(row('1'))
+  b.flush() // timed flush: write 1 (row 1)
+  await tick()
+  b.addItem(row('2'))
+  b.addItem(row('3')) // full batch: addItem starts write 2 (rows 2, 3)
+  await tick()
+  const save = shutdownSteps({ stopTimers () {}, client: { destroy: async () => {} }, batcher: b, pgPool: { end: cb => cb() }, redis: { status: 'ready', quit: async () => {} } })
+    .find(s => s.name === 'save buffered messages')
+  const saving = save.run() // joins the running timed flush
+  releaseFirst()
+  await Promise.race([saving, new Promise(resolve => setTimeout(resolve, 50))])
+  releaseSecond() // write 2 fails
+  await saving
+  await tick(); await tick()
+  assert.equal(b.size(), 0)
+})

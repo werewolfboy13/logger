@@ -46,6 +46,9 @@ function createEventRegistrar ({ client, cacheGuild, logger }) {
   return function register (event) {
     const listen = event.once ? client.once.bind(client) : client.on.bind(client)
     listen(event.on, (...args) => {
+      // After destroy() (shutdown, or a failed login whose gateway reconnected anyway) events are
+      // ignored: the client has no token to act on them.
+      if (client.ws?.destroyed) return
       dispatch(event, args).catch(e => logger.error(`Event ${event.settingsName || event.on} failed:`, e))
     })
   }

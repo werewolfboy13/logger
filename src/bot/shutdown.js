@@ -66,13 +66,13 @@ function shutdownSteps ({ stopTimers, client, batcher, pgPool, redis, disconnect
     { name: 'disconnect from Discord', run: () => Promise.race([client.destroy(), delay(disconnectMs)]) },
     {
       name: 'save buffered messages',
-      // One retry: the first try may have joined a timed flush whose write failed.
+      // The first flush may join a timed one that is already running, which does not see rows a
+      // write failing meanwhile puts back. A second, fresh flush always runs after it.
       run: async () => {
         try {
           await batcher.flush()
-        } catch {
-          await batcher.flush()
-        }
+        } catch {}
+        await batcher.flush()
       }
     },
     { name: 'close Postgres', run: () => new Promise(resolve => pgPool.end(resolve)) },

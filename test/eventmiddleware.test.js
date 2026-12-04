@@ -145,6 +145,15 @@ test('a server log is skipped, with a warning, when no guild id comes back', asy
   assert.equal(logger.calls.warn.length, 1)
 })
 
+test('events are ignored once the client is destroyed', async () => {
+  const { client, register } = setup()
+  const calls = []
+  register({ on: 'shardReady', handle: async (...args) => { calls.push(args) } })
+  client.ws = { destroyed: true }
+  await emit(client, 'shardReady', 0)
+  assert.deepEqual(calls, [])
+})
+
 test('a handler that throws is logged and does not crash the listener', async () => {
   const { client, register, logger } = setup()
   register({ on: 'shardReady', handle: async () => { throw new Error('boom') } })

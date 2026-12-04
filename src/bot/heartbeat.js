@@ -8,6 +8,9 @@ function isConnected (client) {
   // Loaded here, not at the top, so src/healthcheck.js can read DEFAULT_FILE without loading
   // discord.js on every check.
   const { Status } = require('discord.js')
+  // A destroyed client can still be reconnected by the gateway library after a failed login, with no
+  // token for REST: that "connection" is useless and must not look healthy.
+  if (client.ws.destroyed) return false
   const shards = client.ws.shards
   if (!shards || shards.size === 0) return false
   for (const shard of shards.values()) {

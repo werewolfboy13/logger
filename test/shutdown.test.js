@@ -93,7 +93,7 @@ function botParts ({ redisStatus = 'ready' } = {}) {
 test('the bot disconnects from Discord before saving buffered messages', async () => {
   const { calls, parts } = botParts()
   for (const step of shutdownSteps(parts)) await step.run()
-  assert.deepEqual(calls, ['timers', 'discord', 'flush', 'postgres', 'redis.quit'])
+  assert.deepEqual(calls, ['timers', 'discord', 'flush', 'flush', 'postgres', 'redis.quit'])
 })
 
 test('Redis is disconnected, not quit, when it is not connected', async () => {
@@ -107,10 +107,10 @@ test('a disconnect that never finishes does not keep the buffer from being saved
   parts.client.destroy = () => new Promise(() => {})
   const steps = shutdownSteps({ ...parts, disconnectMs: 20 })
   for (const step of steps) await step.run()
-  assert.deepEqual(calls, ['timers', 'flush', 'postgres', 'redis.quit'])
+  assert.deepEqual(calls, ['timers', 'flush', 'flush', 'postgres', 'redis.quit'])
 })
 
-test('saving is tried a second time if the first try fails', async () => {
+test('saving runs a second time, and a failed first try is not an error', async () => {
   const { parts } = botParts()
   let tries = 0
   parts.batcher.flush = async () => { tries++; if (tries === 1) throw new Error('joined a failed flush') }

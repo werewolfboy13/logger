@@ -28,7 +28,7 @@ async function init () {
   // Required here, after the environment check: these modules read it when loaded.
   const { createClient } = require('./client')
   const { setupLifecycle } = require('./lifecycle')
-  const { loginGuidance } = require('./discordErrors')
+  const { startBot } = require('./startup')
   const { generateTables } = require('../miscellaneous/generateDB')
   const cacheGuildInfo = require('./utils/cacheGuildSettings')
   const addBotListeners = require('./utils/addbotlisteners')
@@ -45,22 +45,14 @@ async function init () {
   // Other code (logger.fatal, a failed startup) shuts down through this too.
   global.shutdown = shutdown
 
-  await generateTables()
-  await cacheGuildInfo()
-  addBotListeners(client, global.logger)
-
-  // logger.fatal during the steps above starts a shutdown; do not log in then.
-  if (shutdown.started()) return
-  try {
-    await client.login(process.env.BOT_TOKEN)
-  } catch (e) {
-    // Do not exit at once: a restart every minute would spend Discord's daily login limit (about
-    // 1,000) on a setup mistake. The heartbeat shuts the bot down after 5 minutes without a
-    // connection, and the restart policy tries again.
-    const advice = loginGuidance(e)
-    global.logger.error(`Logging in to Discord failed: ${e?.message ?? e}. ${advice} Trying again in 5 minutes.`)
-    global.webhook.error(`Logging in to Discord failed: ${e?.message ?? e}. ${advice}`)
-  }
+  await startBot({
+    client,
+    token: process.env.BOT_TOKEN,
+    prepare: [generateTables, cacheGuildInfo, () => addBotListeners(client, global.logger)],
+    shutdown,
+    logger: global.logger,
+    webhook: global.webhook
+  })
 }
 
 process.on('unhandledRejection', e => {
