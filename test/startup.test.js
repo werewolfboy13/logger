@@ -59,14 +59,25 @@ test('startup prepares, then logs in', async () => {
 
 test('startup does not log in when a step started a shutdown (logger.fatal)', async () => {
   const { parts, logins } = startParts()
-  await startBot({ ...parts, prepare: [async () => parts.shutdown('Fatal error', { exitCode: 1 })] })
+  // The step finishes later, as the real database steps do, so login must wait for it.
+  const fatalLater = async () => { await new Promise(resolve => setImmediate(resolve)); parts.shutdown('Fatal error', { exitCode: 1 }) }
+  let later = 0
+  await startBot({ ...parts, prepare: [fatalLater, async () => { later++ }] })
   assert.deepEqual(logins, [])
+  assert.equal(later, 0, 'the steps after it are skipped')
 })
 
 test('a refused login is logged with advice and does not end startup or shut down', async () => {
   const { parts, webhookErrors } = startParts({ login: async () => { throw new Error('Used disallowed intents') } })
   await startBot(parts)
   assert.equal(parts.shutdown.started(), false)
-  assert.match(parts.logger.calls.error[0][0], /Used disallowed intents.*Message Content Intent.*stops in 5 minutes/)
+  assert.match(parts.logger.calls.error[0][0], /Used disallowed intents\. .*Message Content Intent.*stops within 5 minutes/)
   assert.match(webhookErrors[0], /Message Content Intent/)
+})
+
+test('a refused login message that ends in a full stop does not get a second one', async () => {
+  const { parts } = startParts({ login: async () => { throw Object.assign(new Error('An invalid token was provided.'), { code: 'TokenInvalid' }) } })
+  await startBot(parts)
+  assert.match(parts.logger.calls.error[0][0], /provided\. The bot token/)
+  assert.doesNotMatch(parts.logger.calls.error[0][0], /\.\./)
 })

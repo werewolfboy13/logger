@@ -9,15 +9,16 @@ const FATAL_CLOSE_CODES = {
   4014: 'The bot asked for privileged intents it is not allowed. In the Discord developer portal, under Bot, turn on Server Members Intent and Message Content Intent.'
 }
 
-// The messages discord.js rejects login with when Discord closes the gateway during login. They carry
-// no code, so they are matched by text.
+// The messages discord.js rejects login with when Discord refuses it. They carry no code, so they are
+// matched by text (from @discordjs/ws).
 const LOGIN_MESSAGES = [
-  [/authentication failed/i, 4004],
-  [/invalid shard/i, 4010],
-  [/sharding is required/i, 4011],
-  [/invalid api version/i, 4012],
-  [/disallowed intents/i, 4014],
-  [/invalid intents/i, 4013]
+  [/authentication failed/i, FATAL_CLOSE_CODES[4004]],
+  [/invalid shard/i, FATAL_CLOSE_CODES[4010]],
+  [/sharding is required/i, FATAL_CLOSE_CODES[4011]],
+  [/invalid api version/i, FATAL_CLOSE_CODES[4012]],
+  [/disallowed intents/i, FATAL_CLOSE_CODES[4014]],
+  [/invalid intents/i, FATAL_CLOSE_CODES[4013]],
+  [/not enough sessions remaining/i, "Discord's daily login limit for this bot is used up; it resets at the time shown. Look for something restarting the bot over and over."]
 ]
 
 // What to tell the owner when login fails. discord.js rejects with code TokenInvalid for a bad token.
@@ -25,8 +26,7 @@ function loginGuidance (error) {
   if (error?.code === 'TokenInvalid') return FATAL_CLOSE_CODES[4004]
   const message = String(error?.message ?? '')
   const match = LOGIN_MESSAGES.find(([pattern]) => pattern.test(message))
-  const code = match?.[1] ?? Number(error?.code)
-  return FATAL_CLOSE_CODES[code] ?? 'Check the network connection to Discord and the settings above.'
+  return match?.[1] ?? FATAL_CLOSE_CODES[Number(error?.code)] ?? 'Check the network connection to Discord and the settings above.'
 }
 
 module.exports = { FATAL_CLOSE_CODES, loginGuidance }

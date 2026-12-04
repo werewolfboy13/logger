@@ -19,7 +19,7 @@ Target: discord.js 14.28.1. Names below must be checked against the installed pa
 | Caches and collections | ~110 `.get/.find/.filter/.size` calls | S | Eris `Collection` and discord.js `Collection` are both Map-based. `.find`/`.filter` take the same callbacks, but `.filter` returns a Collection, not an array |
 | camelCase IDs | 46 `.guildID`, 9 `.channelID`, 14 `.ownerID`, 3 `.applicationID`, 2 `.userID`, 1 `.lastMessageID` (all hits, ours included) | S | Rename only the eris ones (`guildId`, `channelId`, `ownerId`, `applicationId`, `lastMessageId`). Our own fields keep their names: `GuildSettings.ownerID`, the stored `feeds[].channelID` (`GuildSettings.js:18-22`), the internal `pkg.guildID` (`webhooksender.js`, `bulkqueue.js`, ~21 hits) and both `.userID` hits |
 | Interactions, slash commands, components | `interactionCreate.js`, `setup.js` (~450 lines), `slashcommandconstants.js` (~280), `slashcommands/setcmds.js`, `setslashcmds.js` | **L** | Different interaction classes, component builders, and command registration |
-| Webhooks | `webhooksender.js`, `guildWebhookCacher.js`, `webhookcache.js` | S | `bot.executeWebhook(id, token, body)` → `WebhookClient` or `client.fetchWebhook`. The stored `id|token` format can stay |
+| Webhooks | `webhooksender.js`, `guildWebhookCacher.js`, `webhookcache.js` | S | `bot.executeWebhook(id, token, body)` → `client.rest.post(Routes.webhook(id, token))`. The stored `id|token` format stays |
 | Message storage | `messageDelete`, `messageUpdate`, `messageDeleteBulk`, `messageCreate`, `messageBatcher` | S | Messages come from Postgres, not eris's cache (`messageLimit: 0`), so discord.js needs no message cache. Only the partial handling changes |
 
 Overall: large, but mostly mechanical. The real risks are the six missing events, the
@@ -45,7 +45,7 @@ discriminator change, and the interaction and setup flow, which users click thro
 | `guild.getInvites()` (`guildMemberAdd.js:43`) | `guild.invites.fetch()` (a Collection) |
 | `message.addReaction(emoji)` (text commands only) | `message.react(emoji)`; not needed once text commands go |
 | `bot.createChannelWebhook(channelID, opts)`, `channel.getWebhooks()` | `channel.createWebhook({ name, avatar })`, `channel.fetchWebhooks()` |
-| `bot.executeWebhook(id, token, { embeds, ... })` | `new WebhookClient({ id, token }).send({ embeds, ... })`. Keep one client per webhook in the existing cache |
+| `bot.executeWebhook(id, token, { embeds, ... })` | `client.rest.post(Routes.webhook(id, token), { body, auth: false })`, as discord.js's own `Webhook#send` does. One REST client for all webhooks, and the embeds are already in Discord's field names (done in step 2) |
 | `bot.bulkEditCommands(cmds)` / `bot.bulkEditGuildCommands(guildID, cmds)` | `client.application.commands.set(cmds)` / `.set(cmds, guildId)`, or `REST` + `Routes.applicationCommands` in `setslashcmds.js`, which only needs REST and no gateway login |
 | `require('eris').Constants` (`MessageFlags.EPHEMERAL`, `ComponentTypes`, permission bits) | `MessageFlags.Ephemeral`, `ComponentType`, `PermissionFlagsBits` from `discord.js` |
 | `Eris.Permission` (in `channelUpdate.js`, overwrite diffs) | `PermissionsBitField` (`new PermissionsBitField(bits).toArray()`) |

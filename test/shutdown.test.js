@@ -119,6 +119,13 @@ test('saving runs a second time, and a failed first try is not an error', async 
   assert.equal(tries, 2)
 })
 
+test('a save that fails twice fails the step, so the bot exits with code 1', async () => {
+  const { parts } = botParts()
+  parts.batcher.flush = async () => { throw new Error('db down') }
+  const save = shutdownSteps(parts).find(s => s.name === 'save buffered messages')
+  await assert.rejects(save.run(), /db down/)
+})
+
 test('started() tells whether a shutdown has begun', async () => {
   const shutdown = createShutdown({ logger: fakeLogger(), exit: () => {}, steps: [] })
   assert.equal(shutdown.started(), false)

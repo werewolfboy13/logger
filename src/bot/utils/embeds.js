@@ -1,14 +1,10 @@
+const { formatUser, avatarOf } = require('./formatUser')
+
 module.exports = {
   getEmbedFooter (user) {
-    return {
-      text: `${user.username}#${user.discriminator}`,
-      icon_url: user.dynamicAvatarURL(null, 64)
-    }
+    return { text: formatUser(user), icon_url: avatarOf(user, 64) }
   },
   getAuthorField (user) {
-    return {
-      name: `${user.username}#${user.discriminator}`,
-      icon_url: user.avatarURL
-    }
+    return { name: formatUser(user), icon_url: avatarOf(user) }
   }
 }

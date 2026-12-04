@@ -23,6 +23,12 @@ test('each message discord.js rejects login with gets its own advice', () => {
   assert.equal(advice('Used disallowed intents'), FATAL_CLOSE_CODES[4014])
 })
 
+test('a used-up daily login limit says so, not to check the network', () => {
+  const advice = loginGuidance(new Error('Not enough sessions remaining to spawn 1 shards; only 0 remaining; resets at 2026-12-05T10:00:00.000Z'))
+  assert.match(advice, /daily login limit/)
+  assert.doesNotMatch(advice, /network/)
+})
+
 test('anything else gets general advice', () => {
   assert.match(loginGuidance(new Error('getaddrinfo EAI_AGAIN discord.com')), /network/)
   assert.match(loginGuidance(undefined), /network/)

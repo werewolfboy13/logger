@@ -1,11 +1,11 @@
 const Sentry = require('@sentry/node')
 const { missingEnv } = require('./config')
 
-require('dotenv').config()
-
-// Errors Discord produces under load that are not worth logging.
-const IGNORED_ERRORS = ['[50013]', 'Request timed out', '500 INTERNAL SERVER ERROR', '503 Service Temporarily Unavailable', 'global ratelimit', 'hang up']
+// Errors Discord produces under load that are not worth logging: Missing Permissions (50013), Discord
+// failing (5xx), and requests that timed out (AbortError) or lost their connection.
+const IGNORED_ERRORS = ['global ratelimit', 'hang up']
 const isIgnored = e => {
+  if (e?.code === 50013 || e?.status >= 500 || e?.name === 'AbortError') return true
   const message = e?.message ?? String(e)
   return IGNORED_ERRORS.some(text => message.includes(text))
 }
@@ -55,22 +55,29 @@ async function init () {
   })
 }
 
-process.on('unhandledRejection', e => {
-  if (!isIgnored(e)) {
-    // Sentry already captures these, so this only logs.
-    global.logger.error_nosentry(e)
-  }
-})
+// Starts the bot: the root index.js calls this. Kept out of module load so a test can call init().
+function main () {
+  require('dotenv').config()
 
-process.on('uncaughtException', e => {
-  if (!isIgnored(e)) {
-    global.logger.error_nosentry(e)
-    Sentry.captureException(e?.stack ?? e, { level: 'fatal' })
-  }
-})
+  process.on('unhandledRejection', e => {
+    if (!isIgnored(e)) {
+      // Sentry already captures these, so this only logs.
+      global.logger.error_nosentry(e)
+    }
+  })
 
-init().catch(e => {
-  global.logger.error_nosentry('Startup failed:', e)
-  if (global.shutdown) global.shutdown('Startup failed', { exitCode: 1 })
-  else process.exit(1)
-})
+  process.on('uncaughtException', e => {
+    if (!isIgnored(e)) {
+      global.logger.error_nosentry(e)
+      Sentry.captureException(e?.stack ?? e, { level: 'fatal' })
+    }
+  })
+
+  init().catch(e => {
+    global.logger.error_nosentry('Startup failed:', e)
+    if (global.shutdown) global.shutdown('Startup failed', { exitCode: 1 })
+    else process.exit(1)
+  })
+}
+
+module.exports = { init, main, isIgnored }

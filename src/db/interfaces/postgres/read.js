@@ -10,8 +10,9 @@ async function getAllGuilds () {
 async function getGuild (guildID) {
   const doc = await pool.query('SELECT * FROM guilds WHERE id=$1;', [guildID])
   if (doc.rows.length === 0) {
-    if (global.bot.guilds.get(guildID)) {
-      await createGuild(global.bot.guilds.get(guildID))
+    const guild = global.bot.guilds.cache.get(guildID)
+    if (guild) {
+      await createGuild(guild)
       return await getGuild(guildID)
     }
   }
