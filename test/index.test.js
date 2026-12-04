@@ -35,10 +35,23 @@ function setupInit ({ tablesFail = false, fatalInTables = false } = {}) {
 
 const env = { BOT_TOKEN: 'token', AES_KEY: 'k', PGUSER: 'u', PGPASSWORD: 'p', PGHOST: 'h', PGDATABASE: 'd' }
 
-async function runInit (options) {
-  const saved = { ...process.env }
+// Sets the test environment (without SENTRY_URI) and returns a function that puts the old values back,
+// key by key: process.env must stay Node's own object.
+function useEnv () {
+  const keys = [...Object.keys(env), 'SENTRY_URI']
+  const saved = Object.fromEntries(keys.map(k => [k, process.env[k]]))
   Object.assign(process.env, env)
   delete process.env.SENTRY_URI
+  return () => {
+    for (const k of keys) {
+      if (saved[k] === undefined) delete process.env[k]
+      else process.env[k] = saved[k]
+    }
+  }
+}
+
+async function runInit (options) {
+  const restoreEnv = useEnv()
   global.logger = fakeLogger()
   global.webhook = { error () {} }
   const { order } = setupInit(options)
@@ -46,7 +59,7 @@ async function runInit (options) {
   try {
     await init()
   } finally {
-    process.env = saved
+    restoreEnv()
   }
   return order
 }
@@ -72,27 +85,39 @@ test('loading the module starts nothing', () => {
 })
 
 test('main() registers the error handlers and starts the bot', async () => {
-  const saved = { ...process.env }
-  Object.assign(process.env, env)
-  delete process.env.SENTRY_URI
+  const fs = require('node:fs')
+  const os = require('node:os')
+  const restoreEnv = useEnv()
+  // main() loads .env from the working directory: use an empty one, so no real settings (such as a
+  // SENTRY_URI) are picked up.
+  const cwd = process.cwd()
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'logger-main-'))
+  process.chdir(dir)
   global.logger = fakeLogger()
   global.webhook = { error () {} }
   const { order } = setupInit()
   const listeners = event => process.listeners(event).slice()
-  const before = { rejection: listeners('unhandledRejection'), exception: listeners('uncaughtException') }
+  const before = { unhandledRejection: listeners('unhandledRejection'), uncaughtException: listeners('uncaughtException') }
+  const added = []
   try {
     require('../src/bot/index.js').main()
     for (let i = 0; i < 20 && !order.includes('login:token'); i++) await new Promise(resolve => setTimeout(resolve, 5))
   } finally {
-    process.env = saved
-    for (const event of ['unhandledRejection', 'uncaughtException']) {
-      const key = event === 'unhandledRejection' ? 'rejection' : 'exception'
-      for (const l of listeners(event)) if (!before[key].includes(l)) { order.push(`handler:${event}`); process.removeListener(event, l) }
+    process.chdir(cwd)
+    fs.rmSync(dir, { recursive: true, force: true })
+    restoreEnv()
+    for (const event of Object.keys(before)) {
+      for (const l of listeners(event)) {
+        if (before[event].includes(l)) continue
+        // Only the bot's own handlers count (a dependency may load Node's domain module, which adds one).
+        if (l.toString().includes('isIgnored')) added.push(event)
+        process.removeListener(event, l)
+      }
     }
   }
+  assert.equal(process.env.SENTRY_URI, undefined)
   assert.ok(order.includes('login:token'))
-  assert.ok(order.includes('handler:unhandledRejection'))
-  assert.ok(order.includes('handler:uncaughtException'))
+  assert.deepEqual(added.sort(), ['uncaughtException', 'unhandledRejection'])
 })
 
 test('the root index.js starts the bot through main()', () => {
@@ -108,10 +133,14 @@ test('the root index.js starts the bot through main()', () => {
     stub(${JSON.stringify(path.join(src, 'miscellaneous', 'webhooklogger.js'))}, {})
     stub(${JSON.stringify(path.join(src, 'bot', 'index.js'))}, { main: () => console.log('MAIN CALLED') })
   `)
-  const env = { ...process.env }
-  delete env.SENTRY_URI
-  const out = execFileSync(process.execPath, ['-r', preload, path.join(__dirname, '..', 'index.js')], { cwd: dir, encoding: 'utf8', env })
-  fs.rmSync(dir, { recursive: true, force: true })
+  const childEnv = { ...process.env }
+  delete childEnv.SENTRY_URI
+  let out
+  try {
+    out = execFileSync(process.execPath, ['-r', preload, path.join(__dirname, '..', 'index.js')], { cwd: dir, encoding: 'utf8', env: childEnv })
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
   assert.match(out, /MAIN CALLED/)
 })
 

@@ -7,7 +7,6 @@ const { createBulkQueue } = require('./bulkqueue')
 const { createWebhookCacher } = require('./guildWebhookCacher')
 
 const UNKNOWN_WEBHOOK = 10015
-const UNKNOWN_CHANNEL = 10003
 const DEFAULT_COLOR = 3553599
 
 // Events counted per guild but not per event name.
@@ -23,35 +22,13 @@ function createSender ({
   client,
   webhookCache,
   ensureWebhook,
-  clearLogChannel,
+  confirmLogChannel,
   cacheGuild,
   logger,
   stats,
   bulkQueue,
-  busy = isBusy,
-  retryDelayMs = 60 * 1000,
-  now = () => Date.now()
+  busy = isBusy
 }) {
-  const checkedUntil = new Map()
-
-  // The log channel is not in the cache. In an available server that means it was deleted (discord.js
-  // drops deleted channels from the cache); Discord confirms before the setting is cleared. Returns the
-  // channel if it does exist after all.
-  async function confirmChannel (guild, channelId) {
-    if (!guild.available || now() < (checkedUntil.get(channelId) ?? 0)) return null
-    try {
-      return await client.channels.fetch(channelId)
-    } catch (e) {
-      if (e?.code === UNKNOWN_CHANNEL) {
-        logger.warn(`Log channel ${channelId} in ${guild.id} no longer exists; clearing it from the settings.`)
-        await clearLogChannel(guild.id, channelId)
-      } else {
-        checkedUntil.set(channelId, now() + retryDelayMs)
-      }
-      return null
-    }
-  }
-
   async function deliver (hook, embeds, ctx, retried = false) {
     try {
       await client.rest.post(Routes.webhook(hook.id, hook.token), {
@@ -96,7 +73,7 @@ function createSender ({
     const channelId = settings.getEventByName(pkg.eventName)
     if (!channelId || settings.eventIsDisabled(pkg.eventName)) return
 
-    const channel = client.channels.cache.get(channelId) ?? await confirmChannel(guild, channelId)
+    const channel = client.channels.cache.get(channelId) ?? await confirmLogChannel(guild, channelId)
     if (!channel) return
     if (!hasChannelPerms(channel, client.user.id, ['manageWebhooks', 'viewAuditLog'])) return
 
@@ -133,22 +110,13 @@ function parseHook (cached) {
   return id && token ? { id, token } : null
 }
 
-// Forgets a log channel that no longer exists: its cached webhook, and every event logged to it.
-function createLogChannelClearer ({ client, webhookCache, clearEventByID }) {
-  return async function clearLogChannel (guildId, channelId) {
-    await webhookCache.deleteWebhook(channelId)
-    client.guildSettingsCache[guildId]?.clearEventByID(channelId)
-    await clearEventByID(guildId, channelId)
-  }
-}
-
 // The bot's sender, built on first use: the client does not exist when event files are loaded.
 let defaultSender = null
 function send (pkg) {
   if (!defaultSender) {
     const client = global.bot
     const webhookCache = require('./webhookcache')
-    const clearLogChannel = createLogChannelClearer({ client, webhookCache, clearEventByID: require('../../db/interfaces/postgres/update').clearEventByID })
+    const { clearLogChannel, confirmLogChannel } = require('./logChannels').botLogChannels()
     const ensureWebhook = createWebhookCacher({
       client,
       webhookCache,
@@ -161,7 +129,7 @@ function send (pkg) {
       client,
       webhookCache,
       ensureWebhook,
-      clearLogChannel,
+      confirmLogChannel,
       cacheGuild: require('../utils/cacheGuild'),
       logger: global.logger,
       stats: require('./statAggregator')
@@ -177,6 +145,5 @@ send.reset = () => { defaultSender = null }
 
 module.exports = send
 module.exports.createSender = createSender
-module.exports.createLogChannelClearer = createLogChannelClearer
 module.exports.isBusy = isBusy
 module.exports.parseHook = parseHook

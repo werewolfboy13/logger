@@ -17,6 +17,11 @@ test('webhook tokens are cut out of everything in an error event', () => {
   assert.doesNotMatch(JSON.stringify(beforeSend(event), (k, v) => k === 'self' ? undefined : v), /SECRET-TOKEN/)
 })
 
+test('webhook tokens are cut out of performance transactions too', () => {
+  const { beforeSendTransaction } = sentryOptions({ dsn: 'x' })
+  assert.doesNotMatch(JSON.stringify(beforeSendTransaction({ spans: [{ description: `POST ${url}` }] })), /SECRET-TOKEN/)
+})
+
 test('the caller\'s options are kept, and other text is left alone', () => {
   const options = sentryOptions({ dsn: 'x', maxBreadcrumbs: 1 })
   assert.equal(options.dsn, 'x')

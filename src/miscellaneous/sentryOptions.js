@@ -22,7 +22,8 @@ function sentryOptions (options) {
   return {
     ...options,
     beforeBreadcrumb: crumb => redactDeep(crumb),
-    beforeSend: event => redactDeep(event)
+    beforeSend: event => redactDeep(event),
+    beforeSendTransaction: event => redactDeep(event)
   }
 }
 

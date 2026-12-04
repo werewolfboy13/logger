@@ -27,7 +27,7 @@ test('a server without settings gets them created from discord.js\'s guild cache
 })
 
 test('an unavailable server, or one whose owner is unknown, gets no settings created', async () => {
-  const { getGuild, calls } = setup({ guilds: [{ id: 'g1', available: false }, { id: 'g2', available: true, ownerId: null }] })
+  const { getGuild, calls } = setup({ guilds: [{ id: 'g1', available: false, ownerId: 'o1' }, { id: 'g2', available: true, ownerId: null }] })
   assert.equal(await getGuild('g1'), undefined)
   assert.equal(await getGuild('g2'), undefined)
   assert.deepEqual(calls.created, [])
@@ -38,4 +38,13 @@ test('when creating the settings fails, it gives up instead of retrying forever'
   assert.equal(await getGuild('g1'), undefined)
   assert.equal(calls.created.length, 1)
   assert.equal(calls.select, 2)
+})
+
+test('a server whose settings cannot be read or created is left uncached, without throwing', async () => {
+  const { calls } = setup({ guilds: [{ id: 'g1', available: true, ownerId: 'o1' }], insertWorks: false })
+  global.bot.guildSettingsCache = {}
+  const cacheGuild = require('../src/bot/utils/cacheGuild')
+  await cacheGuild('g1')
+  assert.deepEqual(global.bot.guildSettingsCache, {})
+  assert.equal(calls.created.length, 1)
 })

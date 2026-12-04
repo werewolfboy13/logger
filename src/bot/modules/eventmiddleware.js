@@ -14,7 +14,9 @@ const { hasChannelPerms } = require('../utils/permissions')
 //   requiredPerms with guildId: extra permissions the bot needs in the log channel (eris names).
 //
 // Server logs skip work for servers that have not set them up, which saves audit-log fetches.
-function createEventRegistrar ({ client, cacheGuild, logger }) {
+// confirmLogChannel(guild, channelId): for a log channel missing from the cache, checks with Discord
+// whether it still exists (and clears the setting when it does not); resolves to the channel or null.
+function createEventRegistrar ({ client, cacheGuild, logger, confirmLogChannel = async () => null }) {
   async function dispatch (event, args) {
     if (!event.guildId) {
       await event.handle(...args)
@@ -33,7 +35,8 @@ function createEventRegistrar ({ client, cacheGuild, logger }) {
 
     const logChannelId = settings.event_logs?.[event.settingsName]
     if (!logChannelId) return
-    const logChannel = client.channels.cache.get(logChannelId)
+    const logChannel = client.channels.cache.get(logChannelId) ??
+      await confirmLogChannel(client.guilds?.cache.get(guildId), logChannelId)
     if (!logChannel) return
 
     const perms = ['manageWebhooks', 'viewAuditLog', ...(event.requiredPerms || [])]

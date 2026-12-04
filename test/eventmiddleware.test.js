@@ -7,7 +7,7 @@ const { fakeLogger } = require('./helpers')
 
 const ALL = [PermissionFlagsBits.ManageWebhooks, PermissionFlagsBits.ViewAuditLog, PermissionFlagsBits.ManageGuild]
 
-function setup ({ settings, channelPerms = ALL, channelExists = true } = {}) {
+function setup ({ settings, channelPerms = ALL, channelExists = true, confirmLogChannel } = {}) {
   const client = new EventEmitter()
   client.user = { id: 'bot' }
   client.guildSettingsCache = {}
@@ -20,8 +20,9 @@ function setup ({ settings, channelPerms = ALL, channelExists = true } = {}) {
     if (settings) client.guildSettingsCache[id] = settings
   }
   const logger = fakeLogger()
-  const register = createEventRegistrar({ client, cacheGuild, logger })
-  return { client, register, cached, logger, permChecks }
+  client.guilds = { cache: new Map([['g1', { id: 'g1', available: true }]]) }
+  const register = createEventRegistrar({ client, cacheGuild, logger, confirmLogChannel })
+  return { client, register, cached, logger, permChecks, logChannel }
 }
 
 const settingsWith = (eventLogs, disabled = []) => ({
@@ -90,6 +91,25 @@ test('a server log is skipped when the log channel no longer exists', async () =
   await emit(client, 'guildBanAdd', { guild: { id: 'g1' } })
   assert.deepEqual(calls, [])
   assert.equal(logger.calls.error.length, 0)
+})
+
+test('a log channel missing from the cache is checked with Discord before the log is skipped', async () => {
+  const confirms = []
+  const { client, register } = setup({ settings: settingsWith({ guildBanAdd: 'log1' }), channelExists: false, confirmLogChannel: async (guild, id) => { confirms.push([guild.id, id]); return null } })
+  const calls = []
+  register(guildEvent(calls))
+  await emit(client, 'guildBanAdd', { guild: { id: 'g1' } })
+  assert.deepEqual(confirms, [['g1', 'log1']])
+  assert.deepEqual(calls, [])
+})
+
+test('a log channel that exists after all (a stale cache) still gets the log', async () => {
+  const calls = []
+  const existing = { permissionsFor: () => new PermissionsBitField(ALL) }
+  const { client, register } = setup({ settings: settingsWith({ guildBanAdd: 'log1' }), channelExists: false, confirmLogChannel: async () => existing })
+  register(guildEvent(calls))
+  await emit(client, 'guildBanAdd', { guild: { id: 'g1' } })
+  assert.equal(calls.length, 1)
 })
 
 test('a server log is skipped, without errors, when the server has no settings', async () => {

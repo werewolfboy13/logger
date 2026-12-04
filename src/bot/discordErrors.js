@@ -30,7 +30,7 @@ function loginGuidance (error) {
 }
 
 // Network codes of a request that failed on the way (undici, which discord.js uses, and Node).
-const CONNECTION_CODES = ['UND_ERR_SOCKET', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT', 'ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'EAI_AGAIN', 'EPIPE']
+const CONNECTION_CODES = ['UND_ERR_SOCKET', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT', 'ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'EAI_AGAIN', 'EPIPE', 'ENETUNREACH', 'EHOSTUNREACH', 'ENETDOWN']
 
 // True when Discord failed (5xx), the request timed out (AbortError) or the connection dropped, as
 // opposed to Discord refusing the request.

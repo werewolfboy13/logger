@@ -40,6 +40,7 @@ test('failures on Discord\'s side or on the way count as transient, refusals do 
   assert.equal(isTransient({ name: 'AbortError' }), true)
   assert.equal(isTransient({ code: 'UND_ERR_SOCKET' }), true)
   assert.equal(isTransient({ cause: { code: 'ECONNREFUSED' } }), true)
+  assert.equal(isTransient({ cause: { code: 'ENETUNREACH' } }), true)
   assert.equal(isTransient({ code: 50035, status: 400 }), false)
   assert.equal(isTransient(undefined), false)
 })

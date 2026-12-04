@@ -36,11 +36,6 @@ async function getMessageById (messageID) {
   return message
 }
 
-async function decryptUserDoc (userDoc) {
-  userDoc.names = JSON.parse(aes.decrypt(userDoc.names))
-  return userDoc
-}
-
 async function decryptMessageDoc (message) {
   message.content = aes.decrypt(message.content)
   if (message.attachment_b64) message.attachment_b64 = aes.decrypt(message.attachment_b64)

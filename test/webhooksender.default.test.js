@@ -14,9 +14,11 @@ const dbCleared = []
 stub('db/interfaces/postgres/update.js', { clearEventByID: async (...args) => dbCleared.push(args) })
 stub('bot/utils/cacheGuild.js', async () => {})
 const send = require('../src/bot/modules/webhooksender')
+const { botLogChannels } = require('../src/bot/modules/logChannels')
 
-function setup ({ memberCount = 50, fetchWebhooks } = {}) {
+function setup ({ memberCount = 50, fetchWebhooks, channelCached = true, fetchChannel } = {}) {
   send.reset()
+  botLogChannels.reset()
   dbCleared.length = 0
   const redis = new Map()
   const posts = []
@@ -38,7 +40,10 @@ function setup ({ memberCount = 50, fetchWebhooks } = {}) {
     user: { id: 'bot', username: 'Logger', tag: 'Logger#1234', displayAvatarURL: () => 'https://cdn/bot.png' },
     application: { id: 'bot' },
     guilds: { cache: new Map([['g1', { id: 'g1', available: true, memberCount, voiceStates: { cache: new Map() } }]]) },
-    channels: { cache: new Map([['c1', channel]]) },
+    channels: {
+      cache: new Map(channelCached ? [['c1', channel]] : []),
+      fetch: async id => fetchChannel ? fetchChannel(id) : channel
+    },
     guildSettingsCache: {
       g1: {
         getEventByName: name => eventLogs[name],
@@ -64,14 +69,21 @@ test('the first log to a new log channel creates the webhook (with its avatar), 
   assert.equal(posts.length, 2)
 })
 
-test('a deleted log channel is cleared from the cache, the database and Redis', async () => {
-  const { redis, posts, eventLogs } = setup({ fetchWebhooks: async () => { throw Object.assign(new Error('Unknown Channel'), { code: 10003 }) } })
-  redis.set('webhook-c1', 'old|x')
-  redis.delete('webhook-c1')
+test('a deleted log channel (gone from the cache, Unknown Channel from Discord) is cleared everywhere', async () => {
+  const { redis, posts, eventLogs } = setup({ channelCached: false, fetchChannel: async () => { throw Object.assign(new Error('Unknown Channel'), { code: 10003 }) } })
+  redis.set('webhook-c1', 'h1|tok1')
   await send(pkg)
   assert.deepEqual(dbCleared, [['g1', 'c1']])
   assert.equal(eventLogs.guildBanAdd, '')
   assert.equal(redis.has('webhook-c1'), false)
+  assert.equal(posts.length, 0)
+})
+
+test('the webhook lookup clears a log channel Discord says is gone, too', async () => {
+  const { posts, eventLogs } = setup({ fetchWebhooks: async () => { throw Object.assign(new Error('Unknown Channel'), { code: 10003 }) } })
+  await send(pkg)
+  assert.deepEqual(dbCleared, [['g1', 'c1']])
+  assert.equal(eventLogs.guildBanAdd, '')
   assert.equal(posts.length, 0)
 })
 
