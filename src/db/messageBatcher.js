@@ -7,6 +7,9 @@ const format = require('pg-format')
 // When a write fails, its rows go back to the front of the buffer and full-batch writes pause for
 // retryDelayMs; the timed flush retries meanwhile. The buffer holds at most maxRows: past that, during
 // a long database outage, the oldest rows are dropped, with a warning.
+//
+// Deleted messages are forgotten (forget): dropped from the buffer and remembered for forgetMs, so a
+// write that fails and puts its rows back, or a later write, can never store them again.
 function createBatcher ({
   pool,
   aes,
@@ -14,16 +17,26 @@ function createBatcher ({
   logger = console,
   maxRows = 100000,
   retryDelayMs = 30 * 1000,
+  forgetMs = 10 * 60 * 1000,
   now = () => Date.now()
 }) {
   const batchSize = Number.parseInt(size, 10) > 0 ? Number.parseInt(size, 10) : 1000
   let batch = []
   const inFlight = new Set()
   let pausedUntil = 0
+  const forgotten = new Map() // message id -> remembered until
+
+  function isForgotten (id) {
+    const until = forgotten.get(id)
+    if (until === undefined) return false
+    if (now() < until) return true
+    forgotten.delete(id)
+    return false
+  }
 
   function putBack (rows) {
     // concat, not unshift(...rows), which throws on very large arrays.
-    batch = rows.concat(batch)
+    batch = rows.filter(row => !isForgotten(row[0])).concat(batch)
     trim()
   }
 
@@ -43,17 +56,20 @@ function createBatcher ({
     if (toSubmit.length === 0) return Promise.resolve(0)
     const write = (async () => {
       let poolClient
+      let failure
       try {
         poolClient = await pool.getPostgresClient()
         await poolClient.query(format('INSERT INTO messages (id, author_id, content, attachment_b64, ts) VALUES %L ON CONFLICT DO NOTHING', toSubmit))
         pausedUntil = 0
         return toSubmit.length
       } catch (e) {
+        failure = e
         putBack(toSubmit)
         pausedUntil = now() + retryDelayMs
         throw e
       } finally {
-        if (poolClient) poolClient.release()
+        // After an error (a timeout included) the connection is discarded, not reused while busy.
+        if (poolClient) poolClient.release(failure)
       }
     })()
     inFlight.add(write)
@@ -62,6 +78,7 @@ function createBatcher ({
   }
 
   async function addItem (messageAsArray) {
+    if (isForgotten(messageAsArray[0])) return
     batch.push(messageAsArray)
     trim()
     if (batch.length >= batchSize && now() >= pausedUntil) {
@@ -115,12 +132,15 @@ function createBatcher ({
     }
   }
 
-  // Drops deleted messages that are still waiting to be written, so they never reach the database.
-  // Returns how many were dropped.
-  function removeMessages (messageIDs) {
-    const ids = new Set(messageIDs)
+  // Forgets deleted messages: drops them from the buffer, and keeps any write from storing them later.
+  // Writes already running are not stopped: wait for settled(), then delete them from Postgres.
+  // Returns how many were dropped from the buffer.
+  function forget (messageIDs) {
+    const until = now() + forgetMs
+    for (const [id, end] of forgotten) if (now() >= end) forgotten.delete(id)
+    for (const id of messageIDs) forgotten.set(id, until)
     const before = batch.length
-    batch = batch.filter(m => !ids.has(m[0]))
+    batch = batch.filter(m => !isForgotten(m[0]))
     return before - batch.length
   }
 
@@ -129,7 +149,7 @@ function createBatcher ({
     return Promise.allSettled([...inFlight])
   }
 
-  return { addItem, submitBatch, flush, getMessage, updateMessage, removeMessages, settled, size: () => batch.length, batchSize }
+  return { addItem, submitBatch, flush, getMessage, updateMessage, forget, settled, size: () => batch.length, batchSize }
 }
 
 module.exports = createBatcher({

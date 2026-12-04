@@ -10,6 +10,9 @@ const poolOptions = {
   max: 5, // 5 clients each, god help us all if this isn't sufficient
   // A database that stops answering must not hold up events (and shutdown) indefinitely.
   connectionTimeoutMillis: 10 * 1000,
+  // The server stops a statement after 25 s; the client stops waiting after 30 s. query_timeout alone
+  // would leave the statement running (and able to commit later) on a connection back in the pool.
+  statement_timeout: 25 * 1000,
   query_timeout: 30 * 1000
 }
 const pool = new Pool(poolOptions)
@@ -29,7 +32,8 @@ module.exports = {
       transactionClient.release()
       return returnVals
     } catch (e) {
-      if (transactionClient) transactionClient.release()
+      // Discard the connection after an error (a timeout included) instead of reusing it while busy.
+      if (transactionClient) transactionClient.release(e)
       throw new Error(e)
     }
   },

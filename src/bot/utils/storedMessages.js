@@ -17,13 +17,13 @@ function createMessageStore ({ batcher, getMessageById, getMessagesByIds, delete
       return [...found.values()].sort((a, b) => Number(a.ts) - Number(b.ts))
     },
 
-    // Deletes messages everywhere. A message can be in a write that is running: the buffer is cleared,
-    // then once running writes finish (a failed one puts its rows back) cleared again, then Postgres.
+    // Deletes messages everywhere, whether or not they were found: one can be in a write that is running,
+    // invisible to find. The batcher forgets them (no later write stores them), then once the running
+    // writes finish they are deleted from Postgres.
     async forget (ids) {
       if (!ids.length) return
-      batcher.removeMessages(ids)
+      batcher.forget(ids)
       await batcher.settled()
-      batcher.removeMessages(ids)
       await deleteMessages(ids)
     }
   }

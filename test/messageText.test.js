@@ -25,3 +25,12 @@ test('truncate marks the cut and keeps short text', () => {
   assert.equal(truncate('abc', 4), 'abc')
   assert.equal(truncate('a'.repeat(5000), 4096).length, 4096)
 })
+
+test('splits never cut an emoji in half, and blank pieces are not empty', () => {
+  const chunks = fieldChunks('a'.repeat(999) + '😀' + 'b'.repeat(10))
+  for (const chunk of chunks) assert.doesNotMatch(chunk, /^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/)
+  assert.equal(chunks.join(''), 'a'.repeat(999) + '😀' + 'b'.repeat(10))
+  assert.deepEqual(fieldChunks('\n'.repeat(1500)), ['\u200b', '\u200b'])
+  assert.deepEqual(fieldChunks('   '), ['\u200b'])
+  assert.equal(truncate('aaa😀b', 5), 'aaa…')
+})

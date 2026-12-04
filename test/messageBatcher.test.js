@@ -222,13 +222,56 @@ test('the shutdown save also covers an addItem write that started during a runni
   assert.equal(b.size(), 0)
 })
 
-test('deleted messages are dropped from the buffer', async () => {
+test('forgotten messages are dropped from the buffer', async () => {
   const b = createBatcher({ pool: fakePool(), aes, size: '10' })
   await b.addItem(row('1'))
   await b.addItem(row('2'))
-  assert.equal(b.removeMessages(['1', 'x']), 1)
+  assert.equal(b.forget(['1', 'x']), 1)
   assert.equal(b.getMessage('1'), undefined)
   assert.ok(b.getMessage('2'))
+})
+
+test('a forgotten message is not stored again: not when added, not when a failed write puts it back', async () => {
+  let t = 0
+  const inserted = []
+  let fail = true
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  const pool = {
+    getPostgresClient: async () => ({
+      query: async sql => {
+        if (fail) { await gate; fail = false; throw new Error('db down') }
+        inserted.push(sql)
+      },
+      release () {}
+    })
+  }
+  const b = createBatcher({ pool, aes, size: '100', forgetMs: 1000, now: () => t, logger: { warn () {}, error () {} } })
+  await b.addItem(row('1'))
+  await b.addItem(row('2'))
+  const writing = b.flush().catch(() => {}) // rows 1 and 2 in a write that will fail
+  await tick()
+  b.forget(['1'])
+  release()
+  await writing
+  await b.flush()
+  assert.equal(inserted.length, 1)
+  assert.doesNotMatch(inserted[0], /'1'/)
+  assert.match(inserted[0], /'2'/)
+  await b.addItem(row('1'))
+  assert.equal(b.size(), 0, 'adding a forgotten id does nothing')
+  t = 1001
+  await b.addItem(row('1'))
+  assert.equal(b.size(), 1, 'forgetting ends after forgetMs')
+})
+
+test('a failed write discards its connection instead of reusing it', async () => {
+  const released = []
+  const pool = { getPostgresClient: async () => ({ query: async () => { throw new Error('timeout') }, release: err => released.push(err) }) }
+  const b = createBatcher({ pool, aes, size: '1', logger: { warn () {}, error () {} } })
+  await b.addItem(row('1'))
+  assert.equal(released.length, 1)
+  assert.match(released[0].message, /timeout/)
 })
 
 test('settled waits for the writes running now', async () => {

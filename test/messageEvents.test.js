@@ -8,7 +8,12 @@ const load = name => require(`../src/bot/events/${name}.js`)
 
 // Objects shaped like discord.js structures.
 const user = (id, extra = {}) => ({ id, username: id.replace(/^u/, 'user'), tag: id.replace(/^u/, 'user'), bot: false, displayAvatarURL: () => `https://cdn/${id}.png`, ...extra })
-const settingsWith = ({ ignored = [], logBots = false } = {}) => ({ isChannelIgnored: id => ignored.includes(id), isLogBots: () => logBots })
+const settingsWith = ({ ignored = [], logBots = false, logs = { messageDeleteBulk: 'log1' }, disabled = [] } = {}) => ({
+  isChannelIgnored: id => ignored.includes(id),
+  isLogBots: () => logBots,
+  getEventByName: name => logs[name],
+  eventIsDisabled: name => disabled.includes(name)
+})
 
 function clientWith ({ settings = settingsWith(), users = [], members = new Map(), fetchMember } = {}) {
   const guild = {
@@ -170,7 +175,6 @@ test('unknown messages, direct messages and ignored channels are not logged', as
   const unknown = deleteSetup({ stored: null })
   await unknown.handle(partial)
   assert.deepEqual(unknown.sent, [])
-  assert.deepEqual(unknown.forgotten, [])
 
   const dm = deleteSetup()
   await dm.handle({ ...partial, guildId: null })
@@ -179,6 +183,16 @@ test('unknown messages, direct messages and ignored channels are not logged', as
   const ignored = deleteSetup({ settings: settingsWith({ ignored: ['c1'] }) })
   await ignored.handle(partial)
   assert.deepEqual(ignored.sent, [])
+})
+
+test('a deleted message is forgotten even when it was not found, is in an ignored channel, or the server has no settings', async () => {
+  // It may be in a write that has not finished, where find cannot see it.
+  for (const options of [{ stored: null }, { settings: settingsWith({ ignored: ['c1'] }) }, { settings: null }]) {
+    const s = deleteSetup(options)
+    await s.handle(partial)
+    assert.deepEqual(s.forgotten, [['m1']], JSON.stringify(options))
+    assert.deepEqual(s.sent, [])
+  }
 })
 
 // messageUpdate
@@ -273,16 +287,18 @@ function bulkSetup ({ stored, env = {}, paste, ...options } = {}) {
   const client = clientWith(options)
   const sent = []
   const forgotten = []
+  const looked = []
   const logger = fakeLogger()
   const handle = load('messageDeleteBulk').createHandler({
     client,
-    store: { findMany: async ids => stored.filter(m => ids.includes(m.id)), forget: async ids => forgotten.push(ids) },
+    cacheGuild: async () => {},
+    store: { findMany: async ids => { looked.push(ids); return stored.filter(m => ids.includes(m.id)) }, forget: async ids => forgotten.push(ids) },
     send: async pkg => sent.push(pkg),
     paste: paste ?? (async () => 'abc'),
     env,
     logger
   })
-  return { handle, sent, forgotten, logger }
+  return { handle, sent, forgotten, logger, looked }
 }
 const deletedMessages = ids => new Collection(ids.map(id => [id, { id, partial: true }]))
 const rows = [
@@ -293,19 +309,41 @@ const rows = [
 test('bulk-deleted messages are forgotten, and logged with a text file of what they said', async () => {
   const { handle, sent, forgotten } = bulkSetup({ stored: rows, users: [user('u1')] })
   await handle(deletedMessages(['m1', 'm2', 'm3']), { id: 'c1', guildId: 'g1' })
-  assert.deepEqual(forgotten, [['m1', 'm2']])
+  assert.deepEqual(forgotten, [['m1', 'm2', 'm3']], 'all of them, found or not')
   assert.equal(sent[0].guildID, 'g1')
   assert.equal(sent[0].eventName, 'messageDeleteBulk')
   assert.equal(sent[0].embeds[0].description, '**2** message(s) were deleted and known in cache')
   assert.equal(sent[0].files[0].name, 'deleted-messages.txt')
+  assert.equal(sent[0].files[0].contentType, 'text/plain; charset=utf-8')
   assert.equal(sent[0].files[0].data.toString(), 'user1 (u1) | Thu, 01 Jan 2026 00:00:00 GMT: first\r\nUnknown user (u9) | Fri, 02 Jan 2026 00:00:00 GMT: second')
 })
 
-test('when none of them were stored, nothing is logged', async () => {
+test('when none of them were stored, nothing is logged (they are still forgotten)', async () => {
   const { handle, sent, forgotten } = bulkSetup({ stored: [] })
   await handle(deletedMessages(['m3']), { id: 'c1', guildId: 'g1' })
   assert.deepEqual(sent, [])
-  assert.deepEqual(forgotten, [])
+  assert.deepEqual(forgotten, [['m3']])
+})
+
+test('in a server that does not log bulk deletes, nothing is read, uploaded or sent, but storage is cleaned', async () => {
+  const env = { PASTE_CREATE_ENDPOINT: 'https://paste.example/documents', PASTE_BASE_URL: 'https://paste.example' }
+  for (const settings of [settingsWith({ logs: {} }), settingsWith({ disabled: ['messageDeleteBulk'] }), null]) {
+    const uploads = []
+    const s = bulkSetup({ stored: rows, env, settings, paste: async text => { uploads.push(text); return 'k' } })
+    await s.handle(deletedMessages(['m1', 'm2']), { id: 'c1', guildId: 'g1' })
+    assert.deepEqual(uploads, [])
+    assert.deepEqual(s.looked, [])
+    assert.deepEqual(s.sent, [])
+    assert.deepEqual(s.forgotten, [['m1', 'm2']])
+  }
+})
+
+test('without PASTE_BASE_URL the text is attached, not uploaded', async () => {
+  const uploads = []
+  const { handle, sent } = bulkSetup({ stored: rows, env: { PASTE_CREATE_ENDPOINT: 'https://paste.example/documents' }, paste: async t => { uploads.push(t); return 'k' } })
+  await handle(deletedMessages(['m1']), { id: 'c1', guildId: 'g1' })
+  assert.deepEqual(uploads, [])
+  assert.equal(sent[0].files[0].name, 'deleted-messages.txt')
 })
 
 test('with a paste server, the log links to it instead of attaching a file', async () => {
@@ -319,7 +357,7 @@ test('with a paste server, the log links to it instead of attaching a file', asy
 })
 
 test('when the paste server fails, the text is attached instead, and the log still goes out', async () => {
-  const env = { PASTE_CREATE_ENDPOINT: 'https://paste.example/documents' }
+  const env = { PASTE_CREATE_ENDPOINT: 'https://paste.example/documents', PASTE_BASE_URL: 'https://paste.example' }
   const { handle, sent, logger } = bulkSetup({ stored: rows, env, paste: async () => { throw new Error('timeout') } })
   await handle(deletedMessages(['m1']), { id: 'c1', guildId: 'g1' })
   assert.equal(sent[0].files[0].name, 'deleted-messages.txt')
@@ -332,26 +370,79 @@ test('the ported message events are registered', () => {
   for (const e of [Events.MessageCreate, Events.MessageDelete, Events.MessageUpdate, Events.MessageBulkDelete]) assert.ok(events.includes(e), e)
 })
 
-test('the paste upload posts the text with the token and returns the key (loopback server)', async () => {
-  const http = require('node:http')
-  const seen = []
-  const server = http.createServer((req, res) => {
-    let body = ''
-    req.on('data', c => { body += c })
-    req.on('end', () => {
-      seen.push({ auth: req.headers.authorization, type: req.headers['content-type'], body })
-      res.setHeader('Content-Type', 'application/json')
-      res.end(seen.length === 1 ? JSON.stringify({ key: 'k1' }) : JSON.stringify({}))
-    })
-  })
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
-  const env = { PASTE_CREATE_ENDPOINT: `http://127.0.0.1:${server.address().port}/documents`, PASTE_CREATE_TOKEN: 'tok' }
+test('the paste upload posts the text with the token, with time limits, and returns the key', async () => {
+  // superagent is replaced: no request leaves the test.
+  const calls = []
+  let answer = { status: 200, body: { key: 'k1' } }
+  const request = {
+    set (name, value) { calls.push(['set', name, value]); return request },
+    timeout (limits) { calls.push(['timeout', limits]); return request },
+    send (body) { calls.push(['send', body]); return Promise.resolve(answer) }
+  }
+  const saFile = require.resolve('superagent')
+  const real = require.cache[saFile]
+  require.cache[saFile] = { id: saFile, filename: saFile, loaded: true, exports: { post: url => { calls.push(['post', url]); return request } } }
   try {
     const { pasteToServer } = load('messageDeleteBulk')
+    const env = { PASTE_CREATE_ENDPOINT: 'https://paste.example/documents', PASTE_CREATE_TOKEN: 'tok' }
     assert.equal(await pasteToServer('some text', env), 'k1')
-    assert.deepEqual(seen[0], { auth: 'tok', type: 'text/plain', body: 'some text' })
+    assert.deepEqual(calls, [
+      ['post', 'https://paste.example/documents'],
+      ['set', 'Authorization', 'tok'],
+      ['set', 'Content-Type', 'text/plain'],
+      ['timeout', { response: 10000, deadline: 20000 }],
+      ['send', 'some text']
+    ])
+    answer = { status: 200, body: {} }
     await assert.rejects(pasteToServer('x', env), /no document key/)
   } finally {
-    server.close()
+    if (real) require.cache[saFile] = real
+    else delete require.cache[saFile]
   }
+})
+
+test('a huge edit keeps both descriptions within Discord\'s limit', async () => {
+  const { handle, sent } = updateSetup({ before: { id: 'm1', content: 'b'.repeat(6000) } })
+  await handle({}, edited({ content: '*'.repeat(3000) }))
+  assert.ok(sent[1].embeds[0].description.length <= 4096)
+  assert.match(sent[1].embeds[0].description, /…$/)
+})
+
+test('each message event\'s default handler is wired to the bot\'s real modules', async () => {
+  const path = require('node:path')
+  const stub = (relative, exports) => {
+    const file = require.resolve(path.join(__dirname, '..', 'src', relative))
+    require.cache[file] = { id: file, filename: file, loaded: true, exports }
+  }
+  const calls = []
+  stub('bot/utils/cacheGuild.js', async id => calls.push(['cacheGuild', id]))
+  stub('db/interfaces/postgres/create.js', { cacheMessage: async m => calls.push(['cacheMessage', m.id]) })
+  stub('db/interfaces/postgres/update.js', { updateMessageByID: async (id, c) => calls.push(['updateStored', id, c]) })
+  stub('bot/utils/storedMessages.js', {
+    botMessageStore: () => ({
+      find: async id => ({ id, author_id: 'u1', content: 'old', ts: 0 }),
+      findMany: async ids => ids.map(id => ({ id, author_id: 'u1', content: 'old', ts: 0 })),
+      forget: async ids => calls.push(['forget', ids])
+    })
+  })
+  stub('bot/modules/webhooksender.js', async pkg => calls.push(['send', pkg.eventName]))
+  global.logger = fakeLogger()
+  global.bot = clientWith({ users: [user('u1')] })
+  for (const name of ['messageCreate', 'messageDelete', 'messageUpdate', 'messageDeleteBulk']) {
+    delete require.cache[require.resolve(`../src/bot/events/${name}.js`)]
+  }
+  await load('messageCreate').handle(newMessage())
+  await load('messageDelete').handle(partial)
+  await load('messageUpdate').handle({}, edited())
+  global.bot.guildSettingsCache = {} // so the bulk handler caches the server's settings first
+  stub('bot/utils/cacheGuild.js', async id => { calls.push(['cacheGuild', id]); global.bot.guildSettingsCache[id] = settingsWith() })
+  delete require.cache[require.resolve('../src/bot/events/messageDeleteBulk.js')]
+  await load('messageDeleteBulk').handle(deletedMessages(['m1']), { id: 'c1', guildId: 'g1' })
+  delete global.bot
+  assert.deepEqual(calls, [
+    ['cacheMessage', 'm1'],
+    ['forget', ['m1']], ['send', 'messageDelete'],
+    ['updateStored', 'm1', 'new'], ['send', 'messageUpdate'],
+    ['cacheGuild', 'g1'], ['forget', ['m1']], ['send', 'messageDeleteBulk']
+  ])
 })

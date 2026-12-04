@@ -226,3 +226,59 @@ test('shutdown waits for sends already running, and after it nothing is queued',
   assert.equal(calls.queued.length, 0, 'not queued after shutdown began')
   assert.equal(posts.length, 1)
 })
+
+test('shutdown waits for a grouped delivery that is already posting', async () => {
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  const { client } = setup()
+  client.guilds.cache.get('g1').memberCount = 20000
+  const posts = []
+  client.rest.post = async route => { posts.push(route); await gate }
+  const sender = createSender({
+    client,
+    webhookCache: { getWebhook: async () => 'h1|tok', deleteWebhook: async () => {} },
+    ensureWebhook: async () => null,
+    confirmLogChannel: async () => null,
+    cacheGuild: async () => {},
+    logger: fakeLogger(),
+    stats: { incrementGuild () {}, incrementEvent () {}, incrementMisc () {} }
+  })
+  await sender(pkg()) // queued (busy server), with the real queue
+  let flushed = false
+  const flushing = sender.flushQueued().then(() => { flushed = true })
+  for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve))
+  assert.equal(posts.length, 1, 'the queue was sent')
+  assert.equal(flushed, false, 'and shutdown waits for that post')
+  release()
+  await flushing
+  assert.equal(flushed, true)
+})
+
+test('shutdown waits for a grouped delivery its timer already started', async () => {
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  const timers = []
+  const { client } = setup()
+  client.guilds.cache.get('g1').memberCount = 20000
+  const posts = []
+  client.rest.post = async route => { posts.push(route); await gate }
+  const sender = createSender({
+    client,
+    webhookCache: { getWebhook: async () => 'h1|tok', deleteWebhook: async () => {} },
+    ensureWebhook: async () => null,
+    confirmLogChannel: async () => null,
+    cacheGuild: async () => {},
+    logger: fakeLogger(),
+    stats: { incrementGuild () {}, incrementEvent () {}, incrementMisc () {} },
+    bulkQueueOptions: { setTimer: fn => { timers.push(fn); return {} }, clearTimer () {} }
+  })
+  await sender(pkg())
+  timers[0]() // the 5 s timer fires: the delivery starts and hangs
+  assert.equal(posts.length, 1)
+  let flushed = false
+  const flushing = sender.flushQueued().then(() => { flushed = true })
+  for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve))
+  assert.equal(flushed, false)
+  release()
+  await flushing
+})

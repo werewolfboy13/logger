@@ -70,4 +70,34 @@ test('the Postgres pool gives up on a silent database instead of waiting forever
   const { poolOptions } = require('../src/db/clients/postgres')
   assert.equal(poolOptions.connectionTimeoutMillis, 10000)
   assert.equal(poolOptions.query_timeout, 30000)
+  // The server gives up first, so a timed-out statement cannot commit later.
+  assert.equal(poolOptions.statement_timeout, 25000)
+})
+
+test('a failed query discards its connection instead of putting it back busy', async () => {
+  const released = []
+  const pgFile = require.resolve('pg')
+  const realPg = require.cache[pgFile]
+  require.cache[pgFile] = {
+    id: pgFile,
+    filename: pgFile,
+    loaded: true,
+    exports: {
+      Pool: class {
+        connect () { return { query: async () => { throw new Error('Query read timeout') }, release: err => released.push(err) } }
+        on () {}
+      }
+    }
+  }
+  try {
+    delete require.cache[require.resolve('../src/db/clients/postgres')]
+    const pool = require('../src/db/clients/postgres')
+    await assert.rejects(pool.query('SELECT 1'), /Query read timeout/)
+    assert.equal(released.length, 1)
+    assert.match(String(released[0]), /Query read timeout/)
+  } finally {
+    if (realPg) require.cache[pgFile] = realPg
+    else delete require.cache[pgFile]
+    delete require.cache[require.resolve('../src/db/clients/postgres')]
+  }
 })

@@ -9,11 +9,12 @@ function createHandler ({ client, cacheGuild, store, send }) {
     if (!message.guildId) return
     if (!client.guildSettingsCache[message.guildId]) await cacheGuild(message.guildId)
     const settings = client.guildSettingsCache[message.guildId]
-    if (!settings || settings.isChannelIgnored(message.channelId)) return
+    const logged = settings && !settings.isChannelIgnored(message.channelId)
 
-    const stored = await store.find(message.id)
-    if (!stored) return
+    // Forgotten even when it was not found: it may be in a write that has not finished yet.
+    const stored = logged ? await store.find(message.id) : null
     await store.forget([message.id])
+    if (!stored) return
 
     const guild = message.guild ?? client.guilds.cache.get(message.guildId)
     const author = await authorOf(client, guild, stored.author_id)

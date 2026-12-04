@@ -28,6 +28,7 @@ function createSender ({
   logger,
   stats,
   bulkQueue,
+  bulkQueueOptions = {},
   busy = isBusy
 }) {
   // Sends running now (looked up, queued or posting), so shutdown can wait for them.
@@ -71,7 +72,7 @@ function createSender ({
     }
   }
 
-  const enqueue = bulkQueue ?? createBulkQueue({ deliver: (hook, embeds, ctx) => track(deliver(hook, embeds, ctx)) })
+  const enqueue = bulkQueue ?? createBulkQueue({ ...bulkQueueOptions, deliver: (hook, embeds, ctx) => track(deliver(hook, embeds, ctx)) })
 
   function send (pkg) {
     return track(sendNow(pkg))

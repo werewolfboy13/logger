@@ -9,20 +9,37 @@ function storedContent (raw) {
 
 // Splits stored text into embed field values (Discord allows 1,024 characters per field). Long text
 // loses its backticks, so a code block split across fields does not break the rest of the embed.
+// Splits fall between characters, never inside an emoji, and a blank piece becomes a zero-width
+// space (Discord refuses empty field values).
 function fieldChunks (text, size = 1000) {
   if (!text) return ['<no message content>']
-  if (text.length <= size) return [text]
-  const plain = text.replace(/`/g, '')
+  if (text.length <= size) return [visible(text)]
+  const chars = Array.from(text.replace(/`/g, ''))
   const chunks = []
-  for (let i = 0; i < plain.length; i += size) chunks.push(plain.slice(i, i + size))
+  let chunk = ''
+  for (const char of chars) {
+    if (chunk.length + char.length > size) {
+      chunks.push(visible(chunk))
+      chunk = ''
+    }
+    chunk += char
+  }
+  if (chunk) chunks.push(visible(chunk))
   return chunks
+}
+
+function visible (text) {
+  return text.trim() ? text : '\u200b'
 }
 
 // Cuts text to max characters, marking the cut. Escaping can make a 4,000-character message longer than
 // Discord's limits (4,096 per embed description, 6,000 per embed).
 function truncate (text, max) {
   if (!text || text.length <= max) return text
-  return `${text.slice(0, max - 1)}…`
+  let cut = text.slice(0, max - 1)
+  // Do not leave half of an emoji (a lone high surrogate) at the end.
+  if (/[\uD800-\uDBFF]$/.test(cut)) cut = cut.slice(0, -1)
+  return `${cut}…`
 }
 
 module.exports = { storedContent, fieldChunks, truncate }

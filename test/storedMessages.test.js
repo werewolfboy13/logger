@@ -79,3 +79,34 @@ test('Postgres is cleared only after running writes finish, so a late insert is 
   await writing
   assert.deepEqual(order, ['insert', 'forgotten'])
 })
+
+test('a forgotten message put back by a failed write is not stored by the flush that is still running', async () => {
+  const inserts = []
+  let calls = 0
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  const { store, batcher, deleted } = setup({
+    query: async sql => {
+      calls++
+      if (calls === 1) { await gate; throw new Error('db down') }
+      inserts.push(sql)
+    }
+  })
+  await batcher.addItem(row('1'))
+  await batcher.addItem(row('2'))
+  const writing = batcher.flush().catch(() => {})
+  await new Promise(resolve => setImmediate(resolve))
+  const forgetting = store.forget(['1'])
+  release()
+  await forgetting
+  await writing
+  await batcher.flush()
+  assert.deepEqual(deleted, [['1']])
+  for (const sql of inserts) assert.doesNotMatch(sql, /'1'/)
+})
+
+test('messages are forgotten even when they were not found anywhere', async () => {
+  const { store, deleted } = setup()
+  await store.forget(['never-seen'])
+  assert.deepEqual(deleted, [['never-seen']])
+})
