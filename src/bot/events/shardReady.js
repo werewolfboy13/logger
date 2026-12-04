@@ -1,8 +1,9 @@
+const { Events } = require('discord.js')
+
 module.exports = {
-  name: 'shardReady',
-  type: 'on',
-  handle: async (shardID) => {
-    global.logger.info(`Shard ${shardID} is fully ready`)
-    global.webhook.warn(`Shard ${shardID} is fully ready`)
+  on: Events.ShardReady,
+  handle: async shardId => {
+    global.logger.info(`Shard ${shardId} is fully ready`)
+    global.webhook.warn(`Shard ${shardId} is fully ready`)
   }
 }

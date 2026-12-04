@@ -1,7 +1,8 @@
+const { Events } = require('discord.js')
+
 module.exports = {
-  name: 'error',
-  type: 'on',
-  handle: e => {
-    console.error('[ERIS] ERROR: ', e)
+  on: Events.Error,
+  handle: async e => {
+    global.logger.error_nosentry('[discord.js] ERROR:', e)
   }
 }

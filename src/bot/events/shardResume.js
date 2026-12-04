@@ -1,7 +1,8 @@
+const { Events } = require('discord.js')
+
 module.exports = {
-  name: 'shardResume',
-  type: 'on',
-  handle: async (shardID) => {
-    global.logger.info(`Shard ${shardID} has resumed`)
+  on: Events.ShardResume,
+  handle: async (shardId, replayedEvents) => {
+    global.logger.info(`Shard ${shardId} has resumed, replaying ${replayedEvents} events`)
   }
 }

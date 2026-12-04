@@ -1,4 +1,5 @@
-// This file exists to aggregate command, event, & other miscellaneous statistics to send to Zabbix.
+// Counts commands, events and other activity in memory. Upstream sent these to Zabbix over cluster IPC;
+// that is gone. The counters stay for a later owner-only /status command.
 
 const guildActivity = new Map()
 
@@ -69,21 +70,21 @@ const miscStatistics = {
 
 module.exports = {
   incrementCommand (command) {
-    if (!commandStatistics.hasOwnProperty(command)) {
+    if (!Object.hasOwn(commandStatistics, command)) {
       console.error(`${command} is not a valid command to increment the statistics of!`)
       return
     }
     commandStatistics[command]++
   },
   incrementEvent (event) {
-    if (!eventStatistics.hasOwnProperty(event)) {
+    if (!Object.hasOwn(eventStatistics, event)) {
       console.error(`${event} is not a valid event to increment the statistics of!`)
       return
     }
     eventStatistics[event]++
   },
   incrementMisc (miscItem) {
-    if (!miscStatistics.hasOwnProperty(miscItem)) {
+    if (!Object.hasOwn(miscStatistics, miscItem)) {
       console.error(`${miscItem} is not a valid item to increment the statistics of!`)
       return
     }
@@ -106,61 +107,3 @@ module.exports = {
     guildActivity.clear()
   }
 }
-
-function sendStatsIPC () {
-  let allEventAggregate = 0
-  Object.keys(eventStatistics).forEach(k => {
-    allEventAggregate += eventStatistics[k]
-  })
-  if (allEventAggregate > 0) {
-    process.send({
-      type: 'stats',
-      commandUsage: commandStatistics,
-      eventUsage: eventStatistics,
-      miscUsage: miscStatistics
-    })
-    Object.keys(commandStatistics).forEach(k => {
-      commandStatistics[k] = 0
-    })
-    Object.keys(eventStatistics).forEach(k => {
-      eventStatistics[k] = 0
-    })
-    Object.keys(miscStatistics).forEach(k => {
-      miscStatistics[k] = 0
-    })
-  }
-}
-
-process.on('message', m => {
-  if (m && m.type === 'sendStats') {
-    sendStatsIPC()
-  }
-})
-
-let webhookHitCount = 0
-let lastWebhookTs = Date.now()
-
-global.bot.on('rawREST', r => {
-  if (!r || !r.url) return
-  module.exports.incrementEvent('rest-hit')
-  if (r.url.endsWith('audit-logs')) {
-    module.exports.incrementMisc('fetchAuditLogs')
-  }
-  if (r.url.includes('webhooks')) {
-    webhookHitCount++
-    module.exports.incrementEvent('webhookSends')
-    if (Date.now() - lastWebhookTs > 5000 && webhookHitCount > 1000) { // 1000 webhook sends in 5 seconds is a lot
-      global.logger.warn('Webhook activity heuristic', r.url, r.body)
-      if (webhookHitCount >= 2000) { // dump the flooding requests for some time
-        webhookHitCount = 0
-      }
-    } else if (Date.now() - lastWebhookTs > 5000) {
-      lastWebhookTs = Date.now()
-      webhookHitCount = 0
-    }
-  } else {
-    module.exports.incrementEvent('nonWebhookSends')
-  }
-})
-
-module.exports.sendStatsIPC = sendStatsIPC

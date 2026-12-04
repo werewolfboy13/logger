@@ -1,83 +1,54 @@
-const cacheGuild = require('../utils/cacheGuild')
+const { hasChannelPerms } = require('../utils/permissions')
 
-// I generally hate middleware associated with events, but this could potentially save
-// a whole lot on resources and audit log fetching if pulled off correctly.
+// Registers event files on the Discord client.
+//
+// An event file declares:
+//   on            the discord.js event it listens to (Events.X)
+//   once          optional; listen once instead of on every event
+//   handle        async (...args) => {}, called with discord.js's arguments
+//   guildId       optional (...args) => guild id. When present, the event is a server log: it only
+//                 runs when the server has a log channel set for it, the bot may manage webhooks and
+//                 view the audit log there, and the server has not disabled it.
+//   settingsName  with guildId: the event's key in the stored settings (event_logs, disabled_events).
+//                 These keep their eris-era names, so existing settings keep working.
+//   requiredPerms with guildId: extra permissions the bot needs in the log channel (eris names).
+//
+// Server logs skip work for servers that have not set them up, which saves audit-log fetches.
+function createEventRegistrar ({ client, cacheGuild, logger }) {
+  async function dispatch (event, args) {
+    if (!event.guildId) {
+      await event.handle(...args)
+      return
+    }
 
-module.exports = async (event, type) => {
-  if (type === 'on') {
-    global.bot.on(event.name, async (...args) => {
-      const guildId = getGuildIdByEvent(event.name, args)
+    const guildId = event.guildId(...args)
+    if (!guildId) {
+      logger.warn(`While executing event ${event.settingsName}, a guild ID was not returned!`)
+      return
+    }
 
-      if (!guildId) {
-        global.logger.warn(`While executing event ${event.name}, a guild ID was not returned!`)
-      } else if (guildId === true) { // when true, don't fetch event logs
-        await event.handle.apply(this, args)
-      } else {
-        if (!global.bot.guildSettingsCache[guildId]) {
-          await cacheGuild(guildId)
-        }
+    if (!client.guildSettingsCache[guildId]) await cacheGuild(guildId)
+    const settings = client.guildSettingsCache[guildId]
+    if (!settings) return
 
-        const logChannel = global.bot.guildSettingsCache[guildId].event_logs[event.name] && global.bot.getChannel(global.bot.guildSettingsCache[guildId].event_logs[event.name])
-        if (!logChannel) return
+    const logChannelId = settings.event_logs?.[event.settingsName]
+    if (!logChannelId) return
+    const logChannel = client.channels.cache.get(logChannelId)
+    if (!logChannel) return
 
-        const botPerms = logChannel.permissionsOf(global.bot.user.id).json
+    const perms = ['manageWebhooks', 'viewAuditLog', ...(event.requiredPerms || [])]
+    if (!hasChannelPerms(logChannel, client.user.id, perms)) return
 
-        if (!botPerms.manageWebhooks || !botPerms.viewAuditLog) return
+    if (settings.eventIsDisabled(event.settingsName)) return
+    await event.handle(...args)
+  }
 
-        // so far, this perm check is only needed for guild member add (fetch invites)
-        if (event.requiredPerms && event.requiredPerms?.length !== 0) {
-          for (let i = 0; i < event.requiredPerms.length; i++) {
-            if (!botPerms[event.requiredPerms[i]]) return
-          }
-        }
-
-        if (guildId !== true && !global.bot.guildSettingsCache[guildId]) return // true means skip guildsettings fetch
-        if (guildId !== true && global.bot.guildSettingsCache[guildId].eventIsDisabled(event.name)) return
-        await event.handle.apply(this, args)
-      }
-    })
-  } else if (type === 'once') {
-    global.bot.once(event.name, async (...args) => {
-      await event.handle.apply(this, args)
+  return function register (event) {
+    const listen = event.once ? client.once.bind(client) : client.on.bind(client)
+    listen(event.on, (...args) => {
+      dispatch(event, args).catch(e => logger.error(`Event ${event.settingsName || event.on} failed:`, e))
     })
   }
 }
 
-// Return the id of the guild to prevent event processing if not configured by the user.
-// IDs get checked for the presence of a configuration, while true is executed without a settings check.
-function getGuildIdByEvent (type, args) {
-  switch (type) {
-    case 'channelCreate':
-    case 'channelDelete':
-    case 'channelUpdate': {
-      return args[0].guild.id
-    }
-    case 'guildBanAdd':
-    case 'guildBanRemove':
-    case 'guildEmojisUpdate':
-    case 'guildMemberAdd':
-    case 'guildMemberUpdate':
-    case 'guildRoleCreate':
-    case 'guildRoleDelete':
-    case 'guildRoleUpdate':
-    case 'guildUpdate': {
-      return args[0]?.id
-    }
-    case 'voiceChannelJoin':
-    case 'voiceChannelLeave':
-    case 'voiceStateUpdate': {
-      return args[0]?.guild?.id // voiceStateUpdate can return just a user id and cached voice state
-    }
-    case 'inviteDelete':
-    case 'inviteCreate': {
-      return true // yes this coulda been left to default, but this explicitly states the purpose. This needs to run whether it's configured or not
-    }
-    case 'messageDeleteBulk': {
-      if (!args[0][0].channel.guild.id) return
-      return args[0][0].channel.guild.id // this is fine because discord will atleast send message id and channel
-    }
-    default: {
-      return true
-    }
-  }
-}
+module.exports = { createEventRegistrar }

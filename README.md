@@ -31,7 +31,6 @@ To view script help information:
 ```bash
 node src/miscellaneous/setslashcmds.js --help
 ```
-9. Alternatively to using the setslashcmds script, you can use your chosen GLOBAL_BOT_PREFIX to set the bot's commands. If yours is %, then you'd do `%setcmd global` to globally set commands, and `%setcmd guild` to quickly set server-specific slash commands.
 
 ### Making changes with Docker
 If you modify the bot code, the code must be rebuilt for use with `docker compose`.
@@ -42,16 +41,15 @@ Make the code changes, and use `docker compose build loggerbot` to rebuild the c
 You are mostly on your own selfhosting. Required applications:
 - PostgreSQL 14+ (no complex queries, most should work)
 - Redis
-- NodeJS 20+ (needs to be old enough to support async syntax and null coalescing - v14?)
+- Node.js 22 or newer (the Docker image uses Node 26)
 
 1. Setup Postgres and add a superuser (default user works)
 2. Clone bot repo and enter the created folder
 3. Copy .env.example into .env
 4. Fill out **all** fields in it (even Sentry unless you hotpatch it out)
 5. `npm install`
-7. Set `ENABLE_TEXT_COMMANDS="true"` in .env
-8. Start the bot with `node index.js`
-9. Use your prefix to set the bot's commands. If yours is %, then you'd do `%setcmd global` to globally set commands, and `%setcmd guild` to quickly set server-specific slash commands
+6. Start the bot with `node index.js`
+7. Register the slash commands with `node src/miscellaneous/setslashcmds.js` (the options are in the Docker steps above)
 
 ## Non-Docker Usage
 

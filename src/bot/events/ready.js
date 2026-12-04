@@ -1,37 +1,27 @@
+const { ActivityType, Events } = require('discord.js')
 const checkForMissingSettings = require('../utils/recoverSettings')
 const statAggregator = require('../modules/statAggregator')
 
-let failedHealthCheckCount = 0
+function presenceFor (guildCount) {
+  return {
+    status: 'online',
+    activities: [{ name: `Use /help | In ${guildCount} servers`, type: ActivityType.Playing }]
+  }
+}
 
 module.exports = {
-  name: 'ready',
-  type: 'once',
-  handle: async () => {
+  on: Events.ClientReady,
+  once: true,
+  presenceFor,
+  handle: async client => {
     statAggregator.incrementMisc('ready')
-    global.logger.info(`Logger is now ready to serve requests. This shard has ${global.bot.guilds.size} guilds and ${global.bot.users.size} users cached.`)
-    global.webhook.generic(`Logger is now ready to serve requests. This shard or shard range has ${global.bot.guilds.size} guilds and ${global.bot.users.size} users cached.`)
-    global.bot.editStatus('online', {
-      name: `Use /help | In ${global.bot.guilds.size} servers`
-    })
-    if (global.bot.shards.find(s => s.id === 0)) { // only check for missing settings once
-      await checkForMissingSettings()
-    }
-    setInterval(() => {
-      if (bot.shards.filter(shard => shard.latency == Infinity && shard.status === 'disconnected').length !== 0) {
-        failedHealthCheckCount++
-        global.logger.warn(`Found disconnected shards ${bot.shards.filter(shard => shard.latency == Infinity && shard.status === 'disconnected').map(s => s.id).join(', ')}, failure count is ${failedHealthCheckCount}`)
-        if (failedHealthCheckCount >= 5) {
-          global.logger.warn('Shard health check failed 5 times in a row, hard resetting shards')
-          global.webhook.error('Shard health check failed 5 times in a row, hard resetting shards')
-          failedHealthCheckCount = 0
-          bot.shards.forEach(shard => {
-            shard.hardReset()
-            shard.connect()
-          })
-        }
-      } else if (failedHealthCheckCount > 0) {
-        failedHealthCheckCount--
-      }
-    }, 1000 * 60)
+    const guilds = client.guilds.cache.size
+    const users = client.users.cache.size
+    global.logger.info(`Logger is now ready to serve requests. ${guilds} guilds and ${users} users cached.`)
+    global.webhook.generic(`Logger is now ready to serve requests. ${guilds} guilds and ${users} users cached.`)
+    client.user.setPresence(presenceFor(guilds))
+    // discord.js reconnects shards by itself, so the eris-era shard health loop is gone. A connection
+    // that stays down ends the process (src/bot/heartbeat.js).
+    await checkForMissingSettings(client)
   }
 }

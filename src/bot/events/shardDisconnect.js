@@ -1,7 +1,10 @@
+const { Events } = require('discord.js')
+const statAggregator = require('../modules/statAggregator')
+
 module.exports = {
-  name: 'shardDisconnect',
-  type: 'on',
-  handle: async (err, shardID) => {
-    global.logger.info(`Shard ${shardID} disconnected with error`, err)
+  on: Events.ShardDisconnect,
+  handle: async (closeEvent, shardId) => {
+    statAggregator.incrementMisc('disconnect')
+    global.logger.warn(`Shard ${shardId} disconnected (code ${closeEvent?.code})`)
   }
 }

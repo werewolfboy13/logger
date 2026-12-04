@@ -1,0 +1,1 @@
+Not a JavaScript file; the indexer must ignore it.
