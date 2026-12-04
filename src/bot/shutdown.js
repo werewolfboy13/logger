@@ -63,7 +63,10 @@ const delay = ms => new Promise(resolve => { const t = setTimeout(resolve, ms); 
 //
 // flushLogs sends the logs waiting to be grouped (busy servers). Webhook posts need no bot login, so this
 // works after the disconnect; it gets flushLogsMs.
-function shutdownSteps ({ stopTimers, client, batcher, pgPool, redis, flushLogs, disconnectMs = 2000, flushLogsMs = 1500 }) {
+//
+// Deleted messages still being removed are finished (and failed DELETEs retried) before Postgres closes,
+// within deletesMs.
+function shutdownSteps ({ stopTimers, client, batcher, messageStore, pgPool, redis, flushLogs, disconnectMs = 2000, flushLogsMs = 1500, deletesMs = 2000 }) {
   return [
     { name: 'stop timers', run: async () => stopTimers() },
     { name: 'disconnect from Discord', run: () => Promise.race([client.destroy(), delay(disconnectMs)]) },
@@ -79,6 +82,7 @@ function shutdownSteps ({ stopTimers, client, batcher, pgPool, redis, flushLogs,
         await batcher.flush()
       }
     },
+    { name: 'finish message deletes', run: () => messageStore && Promise.race([messageStore.close(), delay(deletesMs)]) },
     { name: 'close Postgres', run: () => new Promise(resolve => pgPool.end(resolve)) },
     // quit() waits for queued commands, which never finish while Redis is down.
     { name: 'close Redis', run: async () => { redis.status === 'ready' ? await redis.quit() : redis.disconnect() } }

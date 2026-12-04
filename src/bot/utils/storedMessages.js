@@ -1,31 +1,79 @@
-// Stored messages: those still in the batcher's buffer, and those already in Postgres.
-function createMessageStore ({ batcher, getMessageById, getMessagesByIds, deleteMessages }) {
+// Stored messages: those still in the batcher's buffer (or in a write that is running), and those
+// already in Postgres.
+function createMessageStore ({ batcher, getMessageById, getMessagesByIds, deleteMessages, logger = console }) {
+  const pendingDeletes = new Set() // ids whose DELETE failed, retried by retryDeletes()
+  const running = new Set() // removals still running, awaited on shutdown
+
+  // Deletes from Postgres once the running writes have finished, so a late insert is deleted too.
+  // A failed DELETE is kept and retried later; it never stops the log.
+  async function deleteFromPostgres (ids) {
+    await batcher.settled()
+    try {
+      await deleteMessages(ids)
+      for (const id of ids) pendingDeletes.delete(id)
+    } catch (e) {
+      for (const id of ids) pendingDeletes.add(id)
+      logger.warn(`Deleting ${ids.length} deleted message(s) from storage failed, will retry: ${e?.message ?? e}`)
+    }
+  }
+
+  // Retries DELETEs that failed (the bot calls it with the timed flush, and on shutdown).
+  async function retryDeletes () {
+    if (!pendingDeletes.size) return
+    await deleteFromPostgres([...pendingDeletes])
+  }
+
   return {
-    // One message, or null.
+    // One message, or null (an edit's text before).
     async find (id) {
       return batcher.getMessage(id) ?? await getMessageById(id) ?? null
     },
 
-    // Several messages, oldest first. A message in both places is taken from the buffer (newer text).
-    async findMany (ids) {
-      const found = new Map()
-      for (const row of await getMessagesByIds(ids)) found.set(row.id, row)
+    // Removes deleted messages everywhere, and returns what was stored about them, oldest first, when
+    // wanted() resolves true (the server logs them). Call it before any await of your own: the buffered
+    // copies are taken and the batcher forgets the ids synchronously, before this returns its promise, so
+    // no write can store them afterwards, whatever fails later. Each message is forgotten whether or not
+    // it was found: it may be in a write that has not finished yet.
+    take (ids, wanted = async () => true) {
+      if (!ids.length) return Promise.resolve([])
+      const buffered = new Map()
       for (const id of ids) {
-        const buffered = batcher.getMessage(id)
-        if (buffered) found.set(id, buffered)
+        try {
+          const row = batcher.getMessage(id)
+          if (row) buffered.set(id, row)
+        } catch {} // a row that does not decrypt is still forgotten below
       }
-      return [...found.values()].sort((a, b) => Number(a.ts) - Number(b.ts))
+      batcher.forget(ids)
+
+      const removal = (async () => {
+        try {
+          if (!(await wanted())) return []
+          const found = new Map()
+          try {
+            for (const row of await getMessagesByIds(ids)) found.set(row.id, row)
+          } catch (e) {
+            logger.warn(`Reading ${ids.length} deleted message(s) from storage failed: ${e?.message ?? e}`)
+          }
+          for (const [id, row] of buffered) found.set(id, row) // the buffer's copy is newer
+          return [...found.values()].sort((a, b) => Number(a.ts) - Number(b.ts))
+        } finally {
+          await deleteFromPostgres(ids)
+        }
+      })()
+      running.add(removal)
+      removal.then(() => running.delete(removal), () => running.delete(removal))
+      return removal
     },
 
-    // Deletes messages everywhere, whether or not they were found: one can be in a write that is running,
-    // invisible to find. The batcher forgets them (no later write stores them), then once the running
-    // writes finish they are deleted from Postgres.
-    async forget (ids) {
-      if (!ids.length) return
-      batcher.forget(ids)
-      await batcher.settled()
-      await deleteMessages(ids)
-    }
+    retryDeletes,
+
+    // On shutdown, before Postgres closes: waits for removals still running, then retries failed DELETEs.
+    async close () {
+      await Promise.allSettled([...running])
+      await retryDeletes()
+    },
+
+    pendingDeletes: () => pendingDeletes.size
   }
 }
 
@@ -37,7 +85,8 @@ function botMessageStore () {
       batcher: require('../../db/messageBatcher'),
       getMessageById: read.getMessageById,
       getMessagesByIds: read.getMessagesByIds,
-      deleteMessages: require('../../db/interfaces/postgres/delete').deleteMessages
+      deleteMessages: require('../../db/interfaces/postgres/delete').deleteMessages,
+      logger: global.logger ?? console
     })
   }
   return store

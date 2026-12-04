@@ -22,7 +22,7 @@ function createBatcher ({
 }) {
   const batchSize = Number.parseInt(size, 10) > 0 ? Number.parseInt(size, 10) : 1000
   let batch = []
-  const inFlight = new Set()
+  const inFlight = new Map() // running write -> its rows
   let pausedUntil = 0
   const forgotten = new Map() // message id -> remembered until
 
@@ -72,7 +72,7 @@ function createBatcher ({
         if (poolClient) poolClient.release(failure)
       }
     })()
-    inFlight.add(write)
+    inFlight.set(write, toSubmit)
     write.then(() => inFlight.delete(write), () => inFlight.delete(write))
     return write
   }
@@ -97,7 +97,7 @@ function createBatcher ({
     if (!flushing) {
       flushing = (async () => {
         try {
-          await Promise.allSettled([...inFlight])
+          await Promise.allSettled([...inFlight.keys()])
           // Messages that arrive while a write runs are written by the next pass.
           while (batch.length > 0) {
             await submitBatch()
@@ -110,8 +110,13 @@ function createBatcher ({
     return flushing
   }
 
+  // A buffered message, or one in a write that is running (it may not be in Postgres yet).
   function getMessage (messageID) {
-    const message = batch.find(m => m[0] === messageID)
+    let message = batch.find(m => m[0] === messageID)
+    for (const rows of inFlight.values()) {
+      if (message) break
+      message = rows.find(m => m[0] === messageID && !isForgotten(m[0]))
+    }
     if (!message) return
     return {
       id: message[0],
@@ -137,16 +142,25 @@ function createBatcher ({
   // Returns how many were dropped from the buffer.
   function forget (messageIDs) {
     const until = now() + forgetMs
-    for (const [id, end] of forgotten) if (now() >= end) forgotten.delete(id)
-    for (const id of messageIDs) forgotten.set(id, until)
+    // Entries are kept in expiry order (re-forgetting moves an id to the end), so the sweep stops at the
+    // first one still remembered.
+    for (const [id, end] of forgotten) {
+      if (now() < end) break
+      forgotten.delete(id)
+    }
+    const ids = new Set(messageIDs)
+    for (const id of ids) {
+      forgotten.delete(id)
+      forgotten.set(id, until)
+    }
     const before = batch.length
-    batch = batch.filter(m => !isForgotten(m[0]))
+    batch = batch.filter(m => !ids.has(m[0]))
     return before - batch.length
   }
 
   // Resolves once the writes running now have finished (saved, or put back in the buffer).
   function settled () {
-    return Promise.allSettled([...inFlight])
+    return Promise.allSettled([...inFlight.keys()])
   }
 
   return { addItem, submitBatch, flush, getMessage, updateMessage, forget, settled, size: () => batch.length, batchSize }

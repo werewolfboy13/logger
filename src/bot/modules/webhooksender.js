@@ -96,6 +96,8 @@ function createSender ({
 
     const hook = parseHook(await webhookCache.getWebhook(channelId)) ?? await ensureWebhook(guild, channel)
     if (!hook) return
+    // Work done only for a log that can be delivered (the bulk delete's paste upload).
+    if (pkg.prepare) await pkg.prepare(pkg)
 
     const embeds = pkg.embeds.map(embed => ({ ...embed, color: embed.color || DEFAULT_COLOR }))
     if (!embeds[0].footer && !pkg.noFooter) {

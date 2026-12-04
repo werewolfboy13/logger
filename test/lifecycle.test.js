@@ -4,7 +4,7 @@ const { EventEmitter } = require('node:events')
 const { setupLifecycle } = require('../src/bot/lifecycle')
 const { fakeLogger } = require('./helpers')
 
-function setup ({ flushIntervalMs = 60000, flushLogs } = {}) {
+function setup ({ flushIntervalMs = 60000, flushLogs, messageStore } = {}) {
   const proc = new EventEmitter()
   const exits = []
   proc.exit = code => exits.push(code)
@@ -20,6 +20,7 @@ function setup ({ flushIntervalMs = 60000, flushLogs } = {}) {
     ...parts,
     logger: fakeLogger(),
     flushLogs,
+    messageStore,
     proc,
     flushIntervalMs,
     heartbeatOptions: { autoStart: false, now: () => t, maxDisconnectedMs: 100, writeFile: () => {} }
@@ -53,6 +54,14 @@ test('buffered messages are saved on a timer', async () => {
   await settle()
   clearInterval(life.flushTimer)
   assert.ok(flushes() >= 2)
+})
+
+test('failed message deletes are retried on the same timer', async () => {
+  let retries = 0
+  const { life } = setup({ flushIntervalMs: 5, messageStore: { retryDeletes: async () => { retries++ } } })
+  await settle()
+  clearInterval(life.flushTimer)
+  assert.ok(retries >= 2)
 })
 
 test('a dead Discord connection shuts the bot down with exit code 1', async () => {

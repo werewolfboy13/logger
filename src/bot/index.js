@@ -37,6 +37,7 @@ async function init () {
   const addBotListeners = require('./utils/addbotlisteners')
   const pgPool = require('../db/clients/postgres')
   const batcher = require('../db/messageBatcher')
+  const { botMessageStore } = require('./utils/storedMessages')
 
   global.redis = require('../db/clients/redis')
   const client = createClient()
@@ -44,7 +45,7 @@ async function init () {
   client.ignoredChannels = []
   client.guildSettingsCache = {}
 
-  const { shutdown } = setupLifecycle({ client, batcher, pgPool, redis: global.redis, logger: global.logger, flushLogs: sendLog.flushQueued })
+  const { shutdown } = setupLifecycle({ client, batcher, messageStore: botMessageStore(), pgPool, redis: global.redis, logger: global.logger, flushLogs: sendLog.flushQueued })
   // Other code (logger.fatal, a failed startup) shuts down through this too.
   global.shutdown = shutdown
 

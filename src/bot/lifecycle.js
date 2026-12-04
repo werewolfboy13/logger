@@ -7,6 +7,7 @@ const { startHeartbeat } = require('./heartbeat')
 function setupLifecycle ({
   client,
   batcher,
+  messageStore,
   pgPool,
   redis,
   logger,
@@ -19,6 +20,7 @@ function setupLifecycle ({
   // Write buffered messages every minute, so a quiet server's messages do not wait for a full batch.
   const flushTimer = setInterval(() => {
     batcher.flush().catch(e => logger.error('Saving buffered messages failed, will retry:', e))
+    messageStore?.retryDeletes().catch(e => logger.error('Retrying message deletes failed:', e))
   }, flushIntervalMs)
   flushTimer.unref?.()
 
@@ -32,6 +34,7 @@ function setupLifecycle ({
       stopTimers: () => { clearInterval(flushTimer); heartbeat?.stop() },
       client,
       batcher,
+      messageStore,
       pgPool,
       redis,
       flushLogs

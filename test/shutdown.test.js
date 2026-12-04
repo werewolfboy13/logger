@@ -134,6 +134,21 @@ test('waiting logs are sent after the disconnect and before the save, within a l
   assert.equal(stuck.calls.at(-1), 'redis.quit')
 })
 
+test('deleted messages still being removed finish before Postgres closes, within a limit', async () => {
+  const { calls, parts } = botParts()
+  parts.messageStore = { close: async () => calls.push('deletes') }
+  for (const step of shutdownSteps(parts)) await step.run()
+  assert.deepEqual(calls, ['timers', 'discord', 'flush', 'flush', 'deletes', 'postgres', 'redis.quit'])
+
+  const stuck = botParts()
+  stuck.parts.messageStore = { close: () => new Promise(() => {}) }
+  const run = (async () => { for (const step of shutdownSteps({ ...stuck.parts, deletesMs: 20 })) await step.run() })()
+  let timer
+  const deadline = new Promise((resolve, reject) => { timer = setTimeout(() => reject(new Error('stuck finishing deletes')), 1000) })
+  await Promise.race([run, deadline]).finally(() => clearTimeout(timer))
+  assert.equal(stuck.calls.at(-1), 'redis.quit')
+})
+
 test('a save that fails twice fails the step, so the bot exits with code 1', async () => {
   const { parts } = botParts()
   parts.batcher.flush = async () => { throw new Error('db down') }

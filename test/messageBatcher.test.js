@@ -289,3 +289,37 @@ test('settled waits for the writes running now', async () => {
   await waiting
   assert.equal(done, true)
 })
+
+test('a message in a write that is running can still be read, unless it was forgotten', async () => {
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  const pool = { getPostgresClient: async () => ({ query: async () => { await gate }, release () {} }) }
+  const b = createBatcher({ pool, aes, size: '100' })
+  await b.addItem(row('1'))
+  await b.addItem(row('2'))
+  const writing = b.flush()
+  await tick()
+  assert.equal(b.size(), 0)
+  assert.equal(b.getMessage('1').id, '1')
+  b.forget(['2'])
+  assert.equal(b.getMessage('2'), undefined)
+  release()
+  await writing
+  assert.equal(b.getMessage('1'), undefined, 'gone from memory once written')
+})
+
+test('forgetting an id again keeps it remembered for the full time from then', async () => {
+  let t = 0
+  const b = createBatcher({ pool: fakePool(), aes, size: '100', forgetMs: 1000, now: () => t })
+  b.forget(['a'])
+  t = 100
+  b.forget(['b'])
+  t = 600
+  b.forget(['a'])
+  t = 1200
+  b.forget(['c']) // sweeps expired entries
+  await b.addItem(row('a'))
+  await b.addItem(row('b'))
+  assert.equal(b.size(), 1, 'b expired; a, forgotten again at 600, is still remembered')
+  assert.ok(b.getMessage('b'))
+})

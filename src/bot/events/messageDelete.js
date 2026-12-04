@@ -1,19 +1,20 @@
 const { Events } = require('discord.js')
 const { formatUser, avatarOf } = require('../utils/formatUser')
 const { fieldChunks, truncate } = require('../utils/messageText')
+const { isIgnoredChannel, logsEvent } = require('../utils/logSettings')
 
-// A deleted message: removed from storage (in every server, logged or not), and logged with the text it
-// had. discord.js passes a partial message (only its id and channel), so the text comes from storage.
+// A deleted message: removed from storage (in every server, logged or not), and, where the server logs
+// deletes in that channel, logged with the text it had. discord.js passes a partial message (only its id
+// and channel), so the text comes from storage.
 function createHandler ({ client, cacheGuild, store, send }) {
   return async message => {
     if (!message.guildId) return
-    if (!client.guildSettingsCache[message.guildId]) await cacheGuild(message.guildId)
-    const settings = client.guildSettingsCache[message.guildId]
-    const logged = settings && !settings.isChannelIgnored(message.channelId)
-
-    // Forgotten even when it was not found: it may be in a write that has not finished yet.
-    const stored = logged ? await store.find(message.id) : null
-    await store.forget([message.id])
+    // take() forgets the message before anything else can fail; the text is read only if it is logged.
+    const [stored] = await store.take([message.id], async () => {
+      if (!client.guildSettingsCache[message.guildId]) await cacheGuild(message.guildId)
+      const settings = client.guildSettingsCache[message.guildId]
+      return Boolean(settings) && logsEvent(settings, 'messageDelete') && !isIgnoredChannel(settings, message.channelId, message.channel)
+    })
     if (!stored) return
 
     const guild = message.guild ?? client.guilds.cache.get(message.guildId)

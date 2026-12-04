@@ -8,7 +8,7 @@ const load = name => require(`../src/bot/events/${name}.js`)
 
 // Objects shaped like discord.js structures.
 const user = (id, extra = {}) => ({ id, username: id.replace(/^u/, 'user'), tag: id.replace(/^u/, 'user'), bot: false, displayAvatarURL: () => `https://cdn/${id}.png`, ...extra })
-const settingsWith = ({ ignored = [], logBots = false, logs = { messageDeleteBulk: 'log1' }, disabled = [] } = {}) => ({
+const settingsWith = ({ ignored = [], logBots = false, logs = { messageDelete: 'log1', messageDeleteBulk: 'log1' }, disabled = [] } = {}) => ({
   isChannelIgnored: id => ignored.includes(id),
   isLogBots: () => logBots,
   getEventByName: name => logs[name],
@@ -112,19 +112,33 @@ test('a server without cached settings is cached first', async () => {
   assert.deepEqual(stored, ['m1'])
 })
 
+// A store like storedMessages' take(): records what is forgotten, and returns the stored rows only
+// when wanted() says the server logs them.
+function fakeStore (stored, { forgotten, looked }) {
+  return {
+    take: async (ids, wanted) => {
+      forgotten.push(ids)
+      if (!(await wanted())) return []
+      looked.push(ids)
+      return stored.filter(m => ids.includes(m.id))
+    }
+  }
+}
+
 // messageDelete
 
 function deleteSetup ({ stored = { id: 'm1', author_id: 'u1', content: 'hello', ts: new Date(1700000000000) }, ...options } = {}) {
   const client = clientWith(options)
   const sent = []
   const forgotten = []
+  const looked = []
   const handle = load('messageDelete').createHandler({
     client,
     cacheGuild: async () => {},
-    store: { find: async id => (stored && stored.id === id ? stored : null), forget: async ids => forgotten.push(ids) },
+    store: fakeStore(stored ? [stored] : [], { forgotten, looked }),
     send: async pkg => sent.push(pkg)
   })
-  return { handle, sent, forgotten, client }
+  return { handle, sent, forgotten, looked, client }
 }
 // discord.js passes a partial message: id, channel and guild only.
 const partial = { id: 'm1', guildId: 'g1', channelId: 'c1', guild: undefined, partial: true }
@@ -185,14 +199,37 @@ test('unknown messages, direct messages and ignored channels are not logged', as
   assert.deepEqual(ignored.sent, [])
 })
 
-test('a deleted message is forgotten even when it was not found, is in an ignored channel, or the server has no settings', async () => {
-  // It may be in a write that has not finished, where find cannot see it.
-  for (const options of [{ stored: null }, { settings: settingsWith({ ignored: ['c1'] }) }, { settings: null }]) {
+test('a deleted message is forgotten even when it was not found, is not logged, or the server has no settings', async () => {
+  // It may be in a write that has not finished, where it cannot be found.
+  const thread = { isThread: () => true, parentId: 'p1' }
+  const cases = [
+    [{ stored: null }, partial],
+    [{ settings: settingsWith({ ignored: ['c1'] }) }, partial],
+    [{ settings: settingsWith({ ignored: ['p1'] }) }, { ...partial, channel: thread }],
+    [{ settings: settingsWith({ logs: {} }) }, partial],
+    [{ settings: settingsWith({ disabled: ['messageDelete'] }) }, partial],
+    [{ settings: null }, partial]
+  ]
+  for (const [options, message] of cases) {
     const s = deleteSetup(options)
-    await s.handle(partial)
+    await s.handle(message)
     assert.deepEqual(s.forgotten, [['m1']], JSON.stringify(options))
     assert.deepEqual(s.sent, [])
+    if (options.stored !== null) assert.deepEqual(s.looked, [], `nothing is read: ${JSON.stringify(options)}`)
   }
+})
+
+test('the server\'s settings are cached first when missing, inside take() so the message is forgotten first', async () => {
+  const client = clientWith({ settings: null })
+  const order = []
+  const handle = load('messageDelete').createHandler({
+    client,
+    cacheGuild: async id => { order.push('cacheGuild'); client.guildSettingsCache[id] = settingsWith() },
+    store: { take: async (ids, wanted) => { order.push('forget'); return (await wanted()) ? [{ id: 'm1', author_id: 'u1', content: 'x', ts: 0 }] : [] } },
+    send: async () => order.push('send')
+  })
+  await handle(partial)
+  assert.deepEqual(order, ['forget', 'cacheGuild', 'send'])
 })
 
 // messageUpdate
@@ -251,6 +288,14 @@ test('bots\' edits are logged only when the server logs bots (and only real edit
   assert.equal(on.sent.length, 1)
 })
 
+test('edits in ignored channels, or threads of one, are neither logged nor stored', async () => {
+  const s = updateSetup({ settings: settingsWith({ ignored: ['c1', 'p1'] }) })
+  await s.handle({}, edited())
+  await s.handle({}, edited({ channelId: 't1', channel: { name: 'thread', isThread: () => true, parentId: 'p1' } }))
+  assert.deepEqual(s.sent, [])
+  assert.deepEqual(s.updated, [])
+})
+
 test('edits of unknown messages, the bot\'s own, or to empty text are not logged', async () => {
   const s = updateSetup()
   await s.handle({}, edited({ id: 'other' }))
@@ -292,8 +337,9 @@ function bulkSetup ({ stored, env = {}, paste, ...options } = {}) {
   const handle = load('messageDeleteBulk').createHandler({
     client,
     cacheGuild: async () => {},
-    store: { findMany: async ids => { looked.push(ids); return stored.filter(m => ids.includes(m.id)) }, forget: async ids => forgotten.push(ids) },
-    send: async pkg => sent.push(pkg),
+    store: fakeStore(stored, { forgotten, looked }),
+    // The real sender runs prepare() only once it can deliver the log.
+    send: async pkg => { if (pkg.prepare) await pkg.prepare(pkg); sent.push(pkg) },
     paste: paste ?? (async () => 'abc'),
     env,
     logger
@@ -327,10 +373,18 @@ test('when none of them were stored, nothing is logged (they are still forgotten
 
 test('in a server that does not log bulk deletes, nothing is read, uploaded or sent, but storage is cleaned', async () => {
   const env = { PASTE_CREATE_ENDPOINT: 'https://paste.example/documents', PASTE_BASE_URL: 'https://paste.example' }
-  for (const settings of [settingsWith({ logs: {} }), settingsWith({ disabled: ['messageDeleteBulk'] }), null]) {
+  const thread = { id: 't1', guildId: 'g1', isThread: () => true, parentId: 'p1' }
+  const cases = [
+    [settingsWith({ logs: {} })],
+    [settingsWith({ disabled: ['messageDeleteBulk'] })],
+    [null],
+    [settingsWith({ ignored: ['c1'] })],
+    [settingsWith({ ignored: ['p1'] }), thread]
+  ]
+  for (const [settings, channel = { id: 'c1', guildId: 'g1' }] of cases) {
     const uploads = []
     const s = bulkSetup({ stored: rows, env, settings, paste: async text => { uploads.push(text); return 'k' } })
-    await s.handle(deletedMessages(['m1', 'm2']), { id: 'c1', guildId: 'g1' })
+    await s.handle(deletedMessages(['m1', 'm2']), channel)
     assert.deepEqual(uploads, [])
     assert.deepEqual(s.looked, [])
     assert.deepEqual(s.sent, [])
@@ -354,6 +408,25 @@ test('with a paste server, the log links to it instead of attaching a file', asy
   assert.equal(uploads.length, 1)
   assert.match(sent[0].embeds[0].description, /\[link to messages\]\(https:\/\/paste\.example\/k1\.txt\)$/)
   assert.equal(sent[0].files, undefined)
+})
+
+test('the paste upload happens only when the sender gets to prepare() (it can deliver the log)', async () => {
+  const uploads = []
+  const env = { PASTE_CREATE_ENDPOINT: 'https://paste.example/documents', PASTE_BASE_URL: 'https://paste.example' }
+  const sent = []
+  const handle = load('messageDeleteBulk').createHandler({
+    client: clientWith(),
+    cacheGuild: async () => {},
+    store: fakeStore(rows, { forgotten: [], looked: [] }),
+    send: async pkg => sent.push(pkg), // a sender that drops the log (no webhook, say)
+    paste: async t => { uploads.push(t); return 'k' },
+    env,
+    logger: fakeLogger()
+  })
+  await handle(deletedMessages(['m1']), { id: 'c1', guildId: 'g1' })
+  assert.equal(sent.length, 1)
+  assert.equal(typeof sent[0].prepare, 'function')
+  assert.deepEqual(uploads, [])
 })
 
 test('when the paste server fails, the text is attached instead, and the log still goes out', async () => {
@@ -421,8 +494,10 @@ test('each message event\'s default handler is wired to the bot\'s real modules'
   stub('bot/utils/storedMessages.js', {
     botMessageStore: () => ({
       find: async id => ({ id, author_id: 'u1', content: 'old', ts: 0 }),
-      findMany: async ids => ids.map(id => ({ id, author_id: 'u1', content: 'old', ts: 0 })),
-      forget: async ids => calls.push(['forget', ids])
+      take: async (ids, wanted) => {
+        calls.push(['forget', ids])
+        return (await wanted()) ? ids.map(id => ({ id, author_id: 'u1', content: 'old', ts: 0 })) : []
+      }
     })
   })
   stub('bot/modules/webhooksender.js', async pkg => calls.push(['send', pkg.eventName]))
@@ -443,6 +518,6 @@ test('each message event\'s default handler is wired to the bot\'s real modules'
     ['cacheMessage', 'm1'],
     ['forget', ['m1']], ['send', 'messageDelete'],
     ['updateStored', 'm1', 'new'], ['send', 'messageUpdate'],
-    ['cacheGuild', 'g1'], ['forget', ['m1']], ['send', 'messageDeleteBulk']
+    ['forget', ['m1']], ['cacheGuild', 'g1'], ['send', 'messageDeleteBulk']
   ])
 })

@@ -1,22 +1,23 @@
 const { Events } = require('discord.js')
 const { formatUser } = require('../utils/formatUser')
+const { isIgnoredChannel, logsEvent } = require('../utils/logSettings')
 
 // Messages deleted together (a purge, or a ban that deletes a user's recent messages): removed from
 // storage in every server, and, where the server logs bulk deletes, logged with their text. The text
 // goes to the paste server when PASTE_CREATE_ENDPOINT and PASTE_BASE_URL are set, else into a text file
-// attached to the log. Nothing is read or uploaded for a server that does not log them.
+// attached to the log. Nothing is read or uploaded for a server that does not log them, or ignores the
+// channel, and nothing is uploaded until the sender knows the log can be delivered.
 function createHandler ({ client, cacheGuild, store, send, paste, env = process.env, logger }) {
   return async (messages, channel) => {
     const guildId = channel?.guildId ?? messages.first()?.guildId
     if (!guildId) return
     const ids = [...messages.keys()]
-
-    if (!client.guildSettingsCache[guildId]) await cacheGuild(guildId)
-    const settings = client.guildSettingsCache[guildId]
-    const logged = settings?.getEventByName('messageDeleteBulk') && !settings.eventIsDisabled('messageDeleteBulk')
-    const stored = logged ? await store.findMany(ids) : []
-    // All of them, found or not: some may be in a write that has not finished yet.
-    await store.forget(ids)
+    // take() forgets them all before anything else can fail; the text is read only if it is logged.
+    const stored = await store.take(ids, async () => {
+      if (!client.guildSettingsCache[guildId]) await cacheGuild(guildId)
+      const settings = client.guildSettingsCache[guildId]
+      return logsEvent(settings, 'messageDeleteBulk') && !isIgnoredChannel(settings, channel?.id, channel)
+    })
     if (!stored.length) return
 
     const text = stored.map(m => {
@@ -28,19 +29,21 @@ function createHandler ({ client, cacheGuild, store, send, paste, env = process.
       description: `**${stored.length}** message(s) were deleted and known in cache`,
       color: 15550861
     }
-    const pkg = { guildID: guildId, eventName: 'messageDeleteBulk', embeds: [embed] }
-    if (env.PASTE_CREATE_ENDPOINT && env.PASTE_BASE_URL) {
-      try {
-        const key = await paste(text, env)
-        embed.description += `, [link to messages](${env.PASTE_BASE_URL}/${key}.txt)`
-      } catch (e) {
-        logger.warn(`Uploading deleted messages to the paste server failed, attaching them instead: ${e?.message ?? e}`)
-        pkg.files = [textFile(text)]
+    // Runs inside the sender once it has a webhook to deliver to, so nothing is uploaded for a log that
+    // cannot be sent.
+    async function prepare (pkg) {
+      if (env.PASTE_CREATE_ENDPOINT && env.PASTE_BASE_URL) {
+        try {
+          const key = await paste(text, env)
+          embed.description += `, [link to messages](${env.PASTE_BASE_URL}/${key}.txt)`
+          return
+        } catch (e) {
+          logger.warn(`Uploading deleted messages to the paste server failed, attaching them instead: ${e?.message ?? e}`)
+        }
       }
-    } else {
       pkg.files = [textFile(text)]
     }
-    await send(pkg)
+    await send({ guildID: guildId, eventName: 'messageDeleteBulk', embeds: [embed], prepare })
   }
 }
 

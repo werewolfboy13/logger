@@ -282,3 +282,20 @@ test('shutdown waits for a grouped delivery its timer already started', async ()
   release()
   await flushing
 })
+
+test('prepare() runs only once the log can be delivered, and what it adds is sent', async () => {
+  const prepared = []
+  const prepare = async p => { prepared.push(p.eventName); p.files = [{ name: 'a.txt', data: Buffer.from('x') }] }
+  for (const options of [{ channelExists: false }, { perms: [PermissionFlagsBits.ViewAuditLog] }, { settings: settingsWith({}) }, { settings: settingsWith({ guildBanAdd: 'c1' }, ['guildBanAdd']) }]) {
+    const { send, posts } = setup(options)
+    await send(pkg({ prepare }))
+    assert.deepEqual(posts, [], Object.keys(options).join())
+  }
+  assert.deepEqual(prepared, [])
+
+  const { send, posts } = setup()
+  await send(pkg({ prepare }))
+  assert.deepEqual(prepared, ['guildBanAdd'])
+  assert.equal(posts.length, 1)
+  assert.equal(posts[0].options.files[0].name, 'a.txt')
+})
