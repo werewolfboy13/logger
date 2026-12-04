@@ -12,6 +12,7 @@ const PORTED = {
   'shardResume.js': Events.ShardResume,
   'shardDisconnect.js': Events.ShardDisconnect,
   'shardReconnecting.js': Events.ShardReconnecting,
+  'shardError.js': Events.ShardError,
   'warn.js': Events.Warn,
   'error.js': Events.Error
 }
@@ -73,4 +74,5 @@ test('shard ready sets the real presence again (a fresh login shows the booting 
   }
   assert.equal(presences.length, 1)
   assert.equal(presences[0].activities[0].name, 'Use /help | In 7 servers')
+  assert.equal(presences[0].shardId, 0, 'only the shard that became ready')
 })

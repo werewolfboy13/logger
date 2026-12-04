@@ -4,6 +4,10 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+    # The bot exits when it cannot reach Postgres at startup or loses Discord for 5 minutes, and
+    # this restarts it. It saves buffered messages on stop, within 8 seconds.
+    restart: unless-stopped
+    stop_grace_period: 15s
     env_file:
       "./.env"
     links:
@@ -16,6 +20,7 @@ services:
         condition: service_healthy
   postgres:
     image: postgres
+    restart: unless-stopped
     environment:
         - POSTGRES_USER=${PGUSER}
         - POSTGRES_PASSWORD=${PGPASSWORD}
@@ -33,6 +38,7 @@ services:
       retries: 5
   redis:
     image: redis:alpine
+    restart: unless-stopped
     ports:
       - "6379:6379"
     volumes:

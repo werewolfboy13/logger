@@ -1,0 +1,63 @@
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const { EventEmitter } = require('node:events')
+const { setupLifecycle } = require('../src/bot/lifecycle')
+const { fakeLogger } = require('./helpers')
+
+function setup ({ flushIntervalMs = 60000 } = {}) {
+  const proc = new EventEmitter()
+  const exits = []
+  proc.exit = code => exits.push(code)
+  let flushes = 0
+  let t = 0
+  const parts = {
+    client: { destroy: async () => {}, ws: { shards: new Map() } },
+    batcher: { flush: async () => { flushes++ } },
+    pgPool: { end: cb => cb() },
+    redis: { status: 'ready', quit: async () => {}, disconnect: () => {} }
+  }
+  const life = setupLifecycle({
+    ...parts,
+    logger: fakeLogger(),
+    proc,
+    flushIntervalMs,
+    heartbeatOptions: { autoStart: false, now: () => t, maxDisconnectedMs: 100, writeFile: () => {} }
+  })
+  return { life, proc, exits, flushes: () => flushes, advance: ms => { t += ms } }
+}
+
+const settle = () => new Promise(resolve => setTimeout(resolve, 20))
+
+test('SIGTERM shuts down and exits 0; a second SIGTERM is ignored instead of killing the save', async () => {
+  const { life, proc, exits } = setup()
+  proc.emit('SIGTERM')
+  proc.emit('SIGTERM')
+  await settle()
+  assert.deepEqual(exits, [0])
+  assert.equal(life.shutdown.started(), true)
+  // Listeners stay registered (process.on, not once), so a repeat signal never falls through to
+  // Node's default handler.
+  assert.equal(proc.listenerCount('SIGTERM'), 1)
+})
+
+test('SIGINT shuts down too', async () => {
+  const { proc, exits } = setup()
+  proc.emit('SIGINT')
+  await settle()
+  assert.deepEqual(exits, [0])
+})
+
+test('buffered messages are saved on a timer', async () => {
+  const { life, flushes } = setup({ flushIntervalMs: 5 })
+  await settle()
+  clearInterval(life.flushTimer)
+  assert.ok(flushes() >= 2)
+})
+
+test('a dead Discord connection shuts the bot down with exit code 1', async () => {
+  const { life, exits, advance } = setup()
+  advance(101)
+  life.heartbeat.tick()
+  await settle()
+  assert.deepEqual(exits, [1])
+})

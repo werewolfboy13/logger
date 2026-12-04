@@ -97,10 +97,21 @@ test('with a real client: a lost connection after the first ready is noticed', a
   hb.tick()
   assert.equal(writes.length, 1, 'connected after READY')
 
+  // A recoverable drop (1006): discord.js reconnects (Connecting), then resumes (Resuming, Ready).
+  socket.emit('closed', { code: 1006, shardId: 0 })
+  hb.tick()
+  assert.equal(writes.length, 1, 'no heartbeat while reconnecting')
+  socket.emit('hello', { shardId: 0 })
+  hb.tick()
+  assert.equal(writes.length, 1, 'no heartbeat while resuming or identifying')
+  socket.emit('resumed', { shardId: 0 })
+  hb.tick()
+  assert.equal(writes.length, 2, 'heartbeat again once resumed')
+
   // Discord closes the connection for good (4004: token reset).
   socket.emit('closed', { code: 4004, shardId: 0 })
   hb.tick()
-  assert.equal(writes.length, 1, 'no heartbeat once the shard is down')
+  assert.equal(writes.length, 2, 'no heartbeat once the shard is down')
   advance(301)
   hb.tick()
   assert.equal(deaths.length, 1, 'death reported after the limit')

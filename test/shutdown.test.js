@@ -101,3 +101,27 @@ test('Redis is disconnected, not quit, when it is not connected', async () => {
   for (const step of shutdownSteps(parts)) await step.run()
   assert.equal(calls.at(-1), 'redis.disconnect')
 })
+
+test('a disconnect that never finishes does not keep the buffer from being saved', async () => {
+  const { calls, parts } = botParts()
+  parts.client.destroy = () => new Promise(() => {})
+  const steps = shutdownSteps({ ...parts, disconnectMs: 20 })
+  for (const step of steps) await step.run()
+  assert.deepEqual(calls, ['timers', 'flush', 'postgres', 'redis.quit'])
+})
+
+test('saving is tried a second time if the first try fails', async () => {
+  const { parts } = botParts()
+  let tries = 0
+  parts.batcher.flush = async () => { tries++; if (tries === 1) throw new Error('joined a failed flush') }
+  const save = shutdownSteps(parts).find(s => s.name === 'save buffered messages')
+  await save.run()
+  assert.equal(tries, 2)
+})
+
+test('started() tells whether a shutdown has begun', async () => {
+  const shutdown = createShutdown({ logger: fakeLogger(), exit: () => {}, steps: [] })
+  assert.equal(shutdown.started(), false)
+  await shutdown('SIGTERM')
+  assert.equal(shutdown.started(), true)
+})

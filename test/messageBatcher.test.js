@@ -94,7 +94,8 @@ test('flush keeps going until messages that arrive while it writes are saved too
   const b = createBatcher({ pool, aes, size: '10' })
   await b.addItem(row('1'))
   const flushing = b.flush()
-  // Arrives while the first write is still running.
+  // Wait until the first write is running, then a message arrives.
+  while (queries.length === 0) await new Promise(resolve => setImmediate(resolve))
   await b.addItem(row('2'))
   release()
   await flushing
@@ -113,17 +114,66 @@ test('a flush while one runs joins it instead of starting another', async () => 
   assert.equal(pool.queries.length, 1)
 })
 
-test('the connection is released even when the insert fails', async () => {
+test('the connection is released even when the insert fails, and addItem logs instead of throwing', async () => {
   let released = 0
+  const errors = []
   const pool = {
     getPostgresClient: async () => ({
       query: async () => { throw new Error('insert failed') },
       release: () => { released++ }
     })
   }
-  const b = createBatcher({ pool, aes, size: '1' })
-  await assert.rejects(b.addItem(row('1')), /insert failed/)
+  const b = createBatcher({ pool, aes, size: '1', logger: { warn () {}, error: (...a) => errors.push(a) } })
+  await b.addItem(row('1'))
   assert.equal(released, 1)
+  assert.equal(errors.length, 1)
+  assert.equal(b.size(), 1)
+})
+
+test('after a failed write, full-batch writes pause instead of retrying on every message', async () => {
+  let t = 0
+  let attempts = 0
+  const pool = { getPostgresClient: async () => ({ query: async () => { attempts++; throw new Error('db down') }, release () {} }) }
+  const b = createBatcher({ pool, aes, size: '2', logger: { warn () {}, error () {} }, retryDelayMs: 1000, now: () => t })
+  for (let i = 0; i < 50; i++) await b.addItem(row(String(i)))
+  assert.equal(attempts, 1)
+  assert.equal(b.size(), 50)
+  t = 1000
+  await b.addItem(row('late'))
+  assert.equal(attempts, 2)
+})
+
+test('during a long outage the buffer is capped, dropping the oldest rows with a warning', async () => {
+  const warnings = []
+  const pool = { getPostgresClient: async () => { throw new Error('db down') } }
+  const b = createBatcher({ pool, aes, size: '1000', maxRows: 3, logger: { warn: m => warnings.push(m), error () {} } })
+  for (const id of ['1', '2', '3', '4', '5']) await b.addItem(row(id))
+  assert.equal(b.size(), 3)
+  assert.equal(b.getMessage('1'), undefined)
+  assert.equal(b.getMessage('5').id, '5')
+  assert.ok(warnings.length >= 1)
+})
+
+test('flush waits for a write addItem already started, so its rows are not left behind', async () => {
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  let calls = 0
+  const pool = {
+    getPostgresClient: async () => ({
+      query: async () => { calls++; if (calls === 1) { await gate; throw new Error('first write failed') } },
+      release () {}
+    })
+  }
+  const b = createBatcher({ pool, aes, size: '2', logger: { warn () {}, error () {} } })
+  b.addItem(row('1'))
+  const adding = b.addItem(row('2')) // starts a full-batch write that will fail
+  const flushing = b.flush()
+  release()
+  await adding
+  // The failed write put its rows back; flush must not have finished before that.
+  await flushing
+  assert.equal(b.size(), 0)
+  assert.equal(calls, 2)
 })
 
 test('buffered messages can be read and updated before they are written', async () => {

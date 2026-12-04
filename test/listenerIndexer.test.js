@@ -35,7 +35,7 @@ test('the real events folder loads: the ported events register, the rest are ski
   const { Events } = require('discord.js')
   assert.deepEqual(ported.map(e => e.on).sort(), [
     Events.ClientReady, Events.Error, Events.ShardDisconnect, Events.ShardReady,
-    Events.ShardReconnecting, Events.ShardResume, Events.Warn
+    Events.ShardReconnecting, Events.ShardResume, Events.ShardError, Events.Warn
   ].sort())
   assert.ok(skipped.length > 0)
 })

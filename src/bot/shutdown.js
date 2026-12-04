@@ -12,7 +12,7 @@
 function createShutdown ({ steps, logger, timeoutMs = 8000, exit = code => process.exit(code) }) {
   let running = null
 
-  return function shutdown (reason, { exitCode = 0 } = {}) {
+  function shutdown (reason, { exitCode = 0 } = {}) {
     if (running) return running
     logger.info(`${reason}: shutting down.`)
 
@@ -48,17 +48,33 @@ function createShutdown ({ steps, logger, timeoutMs = 8000, exit = code => proce
     })
     return running
   }
+  // True once a shutdown has begun, so startup can stop instead of logging in.
+  shutdown.started = () => running !== null
+  return shutdown
 }
 
 module.exports = { createShutdown }
 
+const delay = ms => new Promise(resolve => { const t = setTimeout(resolve, ms); t.unref?.() })
+
 // The bot's shutdown steps, in order. Discord goes first, so no message arrives after the buffer is
-// saved.
-function shutdownSteps ({ stopTimers, client, batcher, pgPool, redis }) {
+// saved. Disconnecting waits for Discord to answer the close, which on a silent connection can take
+// longer than the whole shutdown, so it gets disconnectMs before the save goes ahead anyway.
+function shutdownSteps ({ stopTimers, client, batcher, pgPool, redis, disconnectMs = 2000 }) {
   return [
     { name: 'stop timers', run: async () => stopTimers() },
-    { name: 'disconnect from Discord', run: () => client.destroy() },
-    { name: 'save buffered messages', run: () => batcher.flush() },
+    { name: 'disconnect from Discord', run: () => Promise.race([client.destroy(), delay(disconnectMs)]) },
+    {
+      name: 'save buffered messages',
+      // One retry: the first try may have joined a timed flush whose write failed.
+      run: async () => {
+        try {
+          await batcher.flush()
+        } catch {
+          await batcher.flush()
+        }
+      }
+    },
     { name: 'close Postgres', run: () => new Promise(resolve => pgPool.end(resolve)) },
     // quit() waits for queued commands, which never finish while Redis is down.
     { name: 'close Redis', run: async () => { redis.status === 'ready' ? await redis.quit() : redis.disconnect() } }

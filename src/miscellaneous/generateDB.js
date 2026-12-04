@@ -2,19 +2,23 @@ const { Pool } = require('pg')
 
 require('dotenv').config()
 
+function poolConfig (env) {
+  return {
+    user: env.PGUSER,
+    host: env.PGHOST,
+    database: env.PGDATABASE || 'logger',
+    password: env.PGPASSWORD,
+    port: env.PGPORT ? Number.parseInt(env.PGPORT, 10) : 5432,
+    // Fail in 10 s, not after the operating system's TCP timeout, when the host drops packets.
+    connectionTimeoutMillis: 10000
+  }
+}
+
 // Creates the tables if they do not exist. Throws when the database cannot be reached or a statement
 // fails, so the bot stops at startup instead of running without a database.
 async function generateTables () {
   console.log('Trying to create tables if they don\'t already exist')
-  const loggerDB = new Pool({
-    user: process.env.PGUSER,
-    host: process.env.PGHOST,
-    database: process.env.PGDATABASE || 'logger',
-    password: process.env.PGPASSWORD,
-    port: process.env.PGPORT ? Number.parseInt(process.env.PGPORT, 10) : 5432,
-    // Fail in 10 s, not after the operating system's TCP timeout, when the host drops packets.
-    connectionTimeoutMillis: 10000
-  })
+  const loggerDB = new Pool(poolConfig(process.env))
   loggerDB.on('error', e => {
     console.error('Postgres error while generating the database structure', e)
   })
@@ -37,3 +41,4 @@ if (require.main === module) {
 }
 
 module.exports.generateTables = generateTables
+module.exports.poolConfig = poolConfig

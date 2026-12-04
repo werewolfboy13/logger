@@ -27,8 +27,8 @@ async function init () {
 
   // Required here, after the environment check: these modules read it when loaded.
   const { createClient } = require('./client')
-  const { createShutdown, shutdownSteps } = require('./shutdown')
-  const { startHeartbeat } = require('./heartbeat')
+  const { setupLifecycle } = require('./lifecycle')
+  const { loginGuidance } = require('./discordErrors')
   const { generateTables } = require('../miscellaneous/generateDB')
   const cacheGuildInfo = require('./utils/cacheGuildSettings')
   const addBotListeners = require('./utils/addbotlisteners')
@@ -41,43 +41,26 @@ async function init () {
   client.ignoredChannels = []
   client.guildSettingsCache = {}
 
-  // Write buffered messages every minute, so a quiet server's messages do not wait for a full batch.
-  const flushTimer = setInterval(() => {
-    batcher.flush().catch(e => global.logger.error('Saving buffered messages failed, will retry:', e))
-  }, 60 * 1000)
-  flushTimer.unref()
-
-  let heartbeat = null
-  const shutdown = createShutdown({
-    logger: global.logger,
-    // Docker waits stop_grace_period (set longer than this in compose) before killing the process.
-    timeoutMs: 8000,
-    steps: shutdownSteps({
-      stopTimers: () => { clearInterval(flushTimer); heartbeat?.stop() },
-      client,
-      batcher,
-      pgPool,
-      redis: global.redis
-    })
-  })
-  // Other code (logger.fatal) shuts down through this too.
+  const { shutdown } = setupLifecycle({ client, batcher, pgPool, redis: global.redis, logger: global.logger })
+  // Other code (logger.fatal, a failed startup) shuts down through this too.
   global.shutdown = shutdown
-  // on, not once: a second signal must reach shutdown(), which ignores it, instead of killing the
-  // process mid-save.
-  process.on('SIGTERM', () => shutdown('SIGTERM'))
-  process.on('SIGINT', () => shutdown('SIGINT'))
-
-  heartbeat = startHeartbeat({
-    client,
-    logger: global.logger,
-    onDead: () => shutdown('No Discord connection', { exitCode: 1 })
-  })
 
   await generateTables()
   await cacheGuildInfo()
   addBotListeners(client, global.logger)
 
-  await client.login(process.env.BOT_TOKEN)
+  // logger.fatal during the steps above starts a shutdown; do not log in then.
+  if (shutdown.started()) return
+  try {
+    await client.login(process.env.BOT_TOKEN)
+  } catch (e) {
+    // Do not exit at once: a restart every minute would spend Discord's daily login limit (about
+    // 1,000) on a setup mistake. The heartbeat shuts the bot down after 5 minutes without a
+    // connection, and the restart policy tries again.
+    const advice = loginGuidance(e)
+    global.logger.error(`Logging in to Discord failed: ${e?.message ?? e}. ${advice} Trying again in 5 minutes.`)
+    global.webhook.error(`Logging in to Discord failed: ${e?.message ?? e}. ${advice}`)
+  }
 }
 
 process.on('unhandledRejection', e => {

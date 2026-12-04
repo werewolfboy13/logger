@@ -42,3 +42,7 @@ test('the client can be built and destroyed without connecting', async () => {
   assert.equal(client.user, null)
   await client.destroy()
 })
+
+test('Discord decides the shard count', () => {
+  assert.equal(clientOptions().shards, 'auto')
+})
