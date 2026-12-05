@@ -14,7 +14,7 @@ const tick = () => new Promise(resolve => setImmediate(resolve))
 const row = id => [id, 'author', aes.encrypt('old'), '', new Date(0).toISOString()]
 
 test('an edit sends no UPDATE while a new write holds its row after a failed one', async () => {
-  const inserts = [] // [sql, settle]
+  const inserts = [] // { sql, resolve, reject }
   const pool = { getPostgresClient: async () => ({ query: sql => new Promise((resolve, reject) => inserts.push({ sql, resolve, reject })), release () {} }) }
   const b = createBatcher({ pool, aes, size: '100', logger: { warn () {}, error () {} } })
   const updates = []
@@ -36,3 +36,27 @@ test('an edit sends no UPDATE while a new write holds its row after a failed one
   await Promise.all([editing, flushing])
   assert.deepEqual(updates, [], 'the row was back in the buffer when its write ended: no UPDATE')
 })
+
+// A write that is saved: the edit is stored. A message deleted meanwhile: no UPDATE.
+for (const deleted of [false, true]) {
+  test(`an edit made while its write runs ${deleted ? 'sends no UPDATE when the message is deleted meanwhile' : 'is stored once that write is saved'}`, async () => {
+    const inserts = []
+    const pool = { getPostgresClient: async () => ({ query: () => new Promise(resolve => inserts.push(resolve)), release () {} }) }
+    const b = createBatcher({ pool, aes, size: '100', logger: { warn () {}, error () {} } })
+    const updates = []
+    stub('db/messageBatcher.js', b)
+    stub('db/clients/postgres.js', { query: async (sql, [content, id]) => { updates.push([id, aes.decrypt(content)]) } })
+    const { updateMessageByID } = fresh('db/interfaces/postgres/update.js')
+    await b.addItem(row('1'))
+    const writing = b.submitBatch()
+    await tick()
+    const editing = updateMessageByID('1', 'new')
+    await tick()
+    assert.deepEqual(updates, [])
+    if (deleted) b.forget(['1'])
+    inserts[0]()
+    await Promise.all([writing, editing])
+    assert.deepEqual(updates, deleted ? [] : [['1', 'new']])
+    assert.equal(await b.settled('1'), deleted ? 'forgotten' : 'saved')
+  })
+}

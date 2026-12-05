@@ -6,7 +6,7 @@ process.env.AES_KEY = process.env.AES_KEY || 'test-key'
 const src = relative => require.resolve(path.join(__dirname, '..', 'src', relative))
 const stub = (relative, exports) => { const file = src(relative); require.cache[file] = { id: file, filename: file, loaded: true, exports } }
 const fresh = relative => { delete require.cache[src(relative)]; return require(src(relative)) }
-stub('db/messageBatcher.js', { updateMessage: () => null, settled: async () => {}, isBuffered: () => false, isForgotten: () => false })
+stub('db/messageBatcher.js', { updateMessage: () => null, settled: async () => 'saved' })
 stub('bot/utils/cacheGuild.js', async () => {})
 stub('db/interfaces/postgres/read.js', { getGuild: async () => ({}) })
 const aes = require('../src/db/aes')

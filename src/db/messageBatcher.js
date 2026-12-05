@@ -172,8 +172,8 @@ function createBatcher ({
   }
 
   // Resolves once the writes running now have finished (saved, or put back in the buffer). With an id,
-  // waits only for the writes holding that message, and resolves to where it is then: 'saved' (in
-  // Postgres), 'buffered' (back in the buffer after a failed write) or 'forgotten' (deleted). That is
+  // waits only for the writes holding that message, and resolves to where it is then: 'saved' (no longer
+  // in memory or a write: in Postgres, or trimmed from a full buffer), 'buffered' (back in the buffer after a failed write) or 'forgotten' (deleted). That is
   // decided in the same step that saw no write holding it, so a flush cannot move it in between.
   function settled (messageID) {
     const holding = () => [...inFlight.entries()]
