@@ -288,24 +288,21 @@ test('bots\' edits are logged only when the server logs bots (and only real edit
   assert.equal(on.sent.length, 1)
 })
 
-test('where edits are not logged, the stored text is still updated, without reading it or building a log', async () => {
+test('where edits are not logged, a real edit is still stored, but nothing is logged; a link preview stores nothing', async () => {
   for (const settings of [settingsWith({ logs: {} }), settingsWith({ disabled: ['messageUpdate'] })]) {
-    const reads = []
-    const client = clientWith({ settings })
-    const sent = []
-    const updated = []
-    const handle = load('messageUpdate').createHandler({
-      client,
-      cacheGuild: async () => {},
-      findStored: async id => { reads.push(id); return { id, content: 'old' } },
-      updateStored: async (id, content) => updated.push([id, content]),
-      send: async pkg => sent.push(pkg)
-    })
-    await handle({}, edited())
-    assert.deepEqual(reads, [])
-    assert.deepEqual(sent, [])
-    assert.deepEqual(updated, [['m1', 'new']])
+    const s = updateSetup({ settings })
+    await s.handle({}, edited())
+    assert.deepEqual(s.sent, [])
+    assert.deepEqual(s.updated, [['m1', 'new']])
+    await s.handle({}, edited({ content: 'old' })) // same text: a link preview loading
+    assert.deepEqual(s.updated, [['m1', 'new']])
   }
+  // Ignored channels and bots are still skipped first.
+  const quiet = updateSetup({ settings: settingsWith({ logs: {}, ignored: ['c1', 'p1'] }) })
+  await quiet.handle({}, edited())
+  await quiet.handle({}, edited({ channelId: 't1', channel: { name: 'thread', isThread: () => true, parentId: 'p1' } }))
+  await quiet.handle({}, edited({ channelId: 'c2', author: user('b1', { bot: true }) }))
+  assert.deepEqual(quiet.updated, [])
 })
 
 test('edits in ignored channels, or threads of one, are neither logged nor stored', async () => {

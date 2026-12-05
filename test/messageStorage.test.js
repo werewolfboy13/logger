@@ -19,8 +19,8 @@ const batchUpdates = []
 stub('db/clients/postgres.js', { query: async (sql, args) => { queries.push([sql, args]); return { rows: [] } } })
 stub('db/messageBatcher.js', {
   addItem: async row => batchRows.push(row),
-  getMessage: id => (id === 'buffered' ? { id } : undefined),
-  updateMessage: (id, content) => batchUpdates.push([id, content])
+  updateMessage: (id, content) => { batchUpdates.push([id, content]); return id === 'buffered' ? 'buffered' : id === 'writing' ? 'writing' : null },
+  settled: async () => { queries.push(['settled']) }
 })
 const aes = require('../src/db/aes')
 const reset = () => { queries.length = 0; batchRows.length = 0; batchUpdates.length = 0 }
@@ -46,6 +46,15 @@ test('an edit is stored the same way as a new message, in the buffer or in Postg
   assert.match(sql, /UPDATE messages SET content=\$1 WHERE id=\$2/)
   assert.equal(id, 'saved')
   assert.equal(aes.decrypt(content), '\\*\\*now\\*\\*')
+})
+
+test('an edit of a message in a running write is changed in memory, then in Postgres once the write ends', async () => {
+  reset()
+  const { updateMessageByID } = fresh('db/interfaces/postgres/update.js')
+  await updateMessageByID('writing', 'now')
+  assert.deepEqual(batchUpdates, [['writing', 'now']])
+  assert.deepEqual(queries.map(q => q[0].startsWith('UPDATE') ? 'UPDATE' : q[0]), ['settled', 'UPDATE'])
+  assert.equal(queries[1][1][1], 'writing')
 })
 
 test('several messages are read decrypted, and none is an empty list', async () => {

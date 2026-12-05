@@ -1,8 +1,7 @@
 const pool = require('../../clients/postgres')
 const getDoc = require('./read').getGuild
 const cacheGuild = require('../../../bot/utils/cacheGuild')
-const getMessageFromBatch = require('../../messageBatcher').getMessage
-const updateBatchMessage = require('../../messageBatcher').updateMessage
+const batcher = require('../../messageBatcher')
 const aes = require('../../aes')
 
 const eventLogs = {
@@ -118,10 +117,14 @@ async function toggleLogBots (guildID) {
 }
 
 // Stores a message's new text, stored the same way as new messages (messageText.storedContent).
+// A message still buffered is changed there. One in a write that is running is changed there too, and
+// in Postgres once that write has finished (it may have stored the old text).
 async function updateMessageByID (id, content) {
   const { storedContent } = require('../../../bot/utils/messageText')
   const stored = storedContent(content)
-  if (getMessageFromBatch(id)) return updateBatchMessage(id, stored)
+  const where = batcher.updateMessage(id, stored)
+  if (where === 'buffered') return
+  if (where === 'writing') await batcher.settled()
   return await pool.query('UPDATE messages SET content=$1 WHERE id=$2', [aes.encrypt(stored), id])
 }
 

@@ -16,15 +16,15 @@ function createHandler ({ client, cacheGuild, findStored, updateStored, send }) 
     if (!settings) return
     if (isIgnoredChannel(settings, newMessage.channelId, newMessage.channel)) return
     if (newMessage.author.bot && !settings.isLogBots()) return
-    // Not logged here: the stored text is still updated, so a delete log shows the latest text.
-    if (!logsEvent(settings, 'messageUpdate')) return updateStored(newMessage.id, newMessage.content)
 
     const before = await findStored(newMessage.id)
     if (!before) return
     const now = storedContent(newMessage.content)
-    if (now === before.content) return
+    if (now === before.content) return // a link preview loading, say: nothing to store or log
 
     await updateStored(newMessage.id, newMessage.content)
+    // Where edits are not logged the stored text is still updated, so a delete log shows the latest text.
+    if (!logsEvent(settings, 'messageUpdate')) return
     for (const pkg of editLog(newMessage, before.content, now)) await send(pkg)
   }
 }

@@ -129,14 +129,24 @@ function createBatcher ({
     }
   }
 
-  // content: already in stored form (messageText.storedContent).
+  // Changes a message's text in memory. content: already in stored form (messageText.storedContent).
+  // Returns 'buffered' (the new text is what will be written), 'writing' (the row is in a write that is
+  // running: changed too, so a failed write puts back the new text, but Postgres may get the old text;
+  // update it there once settled()), or null (not in memory).
   function updateMessage (messageID, content) {
-    for (let i = 0; i < batch.length; i++) {
-      if (batch[i][0] === messageID) {
-        batch[i][2] = aes.encrypt(content || 'None')
-        break
+    const row = batch.find(m => m[0] === messageID)
+    if (row) {
+      row[2] = aes.encrypt(content || 'None')
+      return 'buffered'
+    }
+    for (const rows of inFlight.values()) {
+      const writing = rows.find(m => m[0] === messageID)
+      if (writing) {
+        writing[2] = aes.encrypt(content || 'None')
+        return 'writing'
       }
     }
+    return null
   }
 
   // Forgets deleted messages: drops them from the buffer, and keeps any write from storing them later.

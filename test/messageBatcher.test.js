@@ -350,3 +350,20 @@ test('a message forgotten while its write waits for a connection is left out of 
   assert.equal(await only, 0)
   assert.equal(inserts.length, 1)
 })
+
+test('an edit reaches a row in a running write too, and says where the row was', async () => {
+  let release
+  let failNext = true
+  const gate = new Promise(resolve => { release = resolve })
+  const pool = { getPostgresClient: async () => ({ query: async () => { await gate; if (failNext) { failNext = false; throw new Error('db down') } }, release () {} }) }
+  const b = createBatcher({ pool, aes, size: '100', logger: { warn () {}, error () {} } })
+  await b.addItem(row('1'))
+  assert.equal(b.updateMessage('1', 'one'), 'buffered')
+  const writing = b.flush().catch(() => {})
+  await tick()
+  assert.equal(b.updateMessage('1', 'two'), 'writing')
+  assert.equal(b.updateMessage('nope', 'x'), null)
+  release() // the write fails: the row goes back with the new text
+  await writing
+  assert.equal(b.getMessage('1').content, 'two')
+})
