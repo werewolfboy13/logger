@@ -18,7 +18,7 @@ today, use the upstream `selfhost` branch, which still uses eris.
 | 1 | Client, startup, shutdown, health check | Done |
 | 2 | Sending logs through webhooks, caches, how users are shown | Done |
 | 3 | Message logs: deleted, edited, bulk deleted | Done |
-| 4 | Member, ban, role, channel, server and invite logs | In progress |
+| 4 | Member, ban, role, channel, server and invite logs | In progress: members, bans and invites done; roles, channels and server settings next |
 | 5 | Voice and emoji logs | Planned |
 | 6 | Slash commands and `/setup`, new `/reset` and `/status` | Planned |
 | 7 | Remove eris | Planned |
