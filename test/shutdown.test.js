@@ -153,6 +153,13 @@ test('deleted messages still being removed finish before Postgres closes, within
   await assert.rejects(shutdownSteps(failing.parts).find(s => s.name === 'finish message deletes').run(), /3 deleted message\(s\) could not be removed/)
 })
 
+test('edits still being stored are waited for after the save, before Postgres closes', async () => {
+  const { calls, parts } = botParts()
+  parts.settleEdits = async () => calls.push('edits')
+  for (const step of shutdownSteps(parts)) await step.run()
+  assert.deepEqual(calls, ['timers', 'discord', 'flush', 'flush', 'edits', 'postgres', 'redis.quit'])
+})
+
 test('a save that fails twice fails the step, so the bot exits with code 1', async () => {
   const { parts } = botParts()
   parts.batcher.flush = async () => { throw new Error('db down') }

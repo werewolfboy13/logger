@@ -554,3 +554,18 @@ test('a failing store does not drop the edit log; the failure is logged', async 
   assert.equal(sent.length, 1)
   assert.match(logger.calls.warn[0][0], /Storing an edited message failed: db down/)
 })
+
+test('the edit log does not wait for a store that hangs', async () => {
+  const sent = []
+  const handle = load('messageUpdate').createHandler({
+    client: clientWith(),
+    cacheGuild: async () => {},
+    findStored: async id => ({ id, content: 'old' }),
+    updateStored: () => new Promise(() => {}),
+    send: async pkg => sent.push(pkg),
+    logger: fakeLogger()
+  })
+  handle({}, edited()) // never resolves: the store hangs
+  for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve))
+  assert.equal(sent.length, 1)
+})

@@ -174,10 +174,12 @@ function createBatcher ({
   // Resolves once the writes running now have finished (saved, or put back in the buffer). With an id,
   // only the writes holding that message are waited for.
   function settled (messageID) {
-    const writes = [...inFlight.entries()]
+    const holding = () => [...inFlight.entries()]
       .filter(([, rows]) => messageID === undefined || rows.some(m => m[0] === messageID))
       .map(([write]) => write)
-    return Promise.allSettled(writes)
+    if (messageID === undefined) return Promise.allSettled(holding())
+    // A failed write's rows can go straight into a new write (a flush): wait for that one too.
+    return (async () => { for (let w = holding(); w.length; w = holding()) await Promise.allSettled(w) })()
   }
 
   // Whether a message is in the buffer (not in a running write).

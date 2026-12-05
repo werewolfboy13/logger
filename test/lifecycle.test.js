@@ -4,7 +4,7 @@ const { EventEmitter } = require('node:events')
 const { setupLifecycle } = require('../src/bot/lifecycle')
 const { fakeLogger } = require('./helpers')
 
-function setup ({ flushIntervalMs = 60000, flushLogs, messageStore } = {}) {
+function setup ({ flushIntervalMs = 60000, flushLogs, messageStore, settleEdits } = {}) {
   const proc = new EventEmitter()
   const exits = []
   proc.exit = code => exits.push(code)
@@ -21,6 +21,7 @@ function setup ({ flushIntervalMs = 60000, flushLogs, messageStore } = {}) {
     logger: fakeLogger(),
     flushLogs,
     messageStore,
+    settleEdits,
     proc,
     flushIntervalMs,
     heartbeatOptions: { autoStart: false, now: () => t, maxDisconnectedMs: 100, writeFile: () => {} }
@@ -81,6 +82,14 @@ test('SIGTERM finishes message deletes through the store, before Postgres closes
   proc.emit('SIGTERM')
   await settle()
   assert.deepEqual(calls, ['deletes', 'postgres'])
+})
+
+test('shutdown waits for edits still being stored', async () => {
+  let settled = 0
+  const { proc } = setup({ settleEdits: async () => { settled++ } })
+  proc.emit('SIGTERM')
+  await settle()
+  assert.equal(settled, 1)
 })
 
 test('a dead Discord connection shuts the bot down with exit code 1', async () => {

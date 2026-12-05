@@ -60,11 +60,43 @@ test('an edit of a message in a running write is changed in memory, then in Post
   await new Promise(resolve => setImmediate(resolve))
   assert.deepEqual(batchUpdates, [['writing', 'now']])
   assert.deepEqual(queries, [['settled', 'writing']], 'no UPDATE before the write has finished')
-  finishWrite()
-  await updating
-  assert.match(queries[1][0], /^UPDATE messages/)
-  assert.equal(queries[1][1][1], 'writing')
-  writeDone = Promise.resolve()
+  try {
+    finishWrite()
+    await updating
+    assert.match(queries[1][0], /^UPDATE messages/)
+    assert.equal(queries[1][1][1], 'writing')
+  } finally {
+    writeDone = Promise.resolve()
+  }
+})
+
+test('UPDATEs of one message run in the order of the edits, and settled() waits for them', async () => {
+  reset()
+  const order = []
+  let releaseFirst
+  const firstGate = new Promise(resolve => { releaseFirst = resolve })
+  stub('db/clients/postgres.js', {
+    query: async (sql, [content, id]) => {
+      const text = aes.decrypt(content)
+      if (text === 'one') await firstGate // the first UPDATE is slow
+      order.push(text)
+      return { rows: [] }
+    }
+  })
+  const { updateMessageByID } = fresh('db/interfaces/postgres/update.js')
+  const a = updateMessageByID('saved', 'one')
+  const b = updateMessageByID('saved', 'two')
+  const other = updateMessageByID('other', 'three') // another message is not held up
+  await other
+  assert.deepEqual(order, ['three'])
+  let settled = false
+  const settling = updateMessageByID.settled().then(() => { settled = true })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(settled, false)
+  releaseFirst()
+  await Promise.all([a, b, settling])
+  assert.deepEqual(order, ['three', 'one', 'two'])
+  stub('db/clients/postgres.js', { query: async (sql, args) => { queries.push([sql, args]); return { rows: [] } } })
 })
 
 test('after the write: no UPDATE if it failed (the row is back in the buffer) or the message was deleted', async () => {

@@ -409,3 +409,26 @@ test('an edit does not touch a deleted message in a running write', async () => 
   release()
   await writing
 })
+
+test('settled(id) also waits for a new write that took the row after a failed one', async () => {
+  const gates = []
+  let calls = 0
+  const pool = { getPostgresClient: async () => ({ query: () => new Promise((resolve, reject) => { calls++; gates.push(calls === 1 ? reject : resolve) }), release () {} }) }
+  const b = createBatcher({ pool, aes, size: '100', logger: { warn () {}, error () {} } })
+  await b.addItem(row('1'))
+  const first = b.submitBatch().catch(() => {})
+  await tick()
+  let done = false
+  const waiting = b.settled('1').then(() => { done = true })
+  gates[0](new Error('db down')) // fails: row 1 is put back...
+  await first
+  assert.equal(b.isBuffered('1'), true, 'a failed write puts the row back in the buffer')
+  const second = b.submitBatch() // ...and goes straight into a new write
+  await tick()
+  await tick()
+  assert.equal(done, false)
+  gates[1]()
+  await second
+  await waiting
+  assert.equal(done, true)
+})

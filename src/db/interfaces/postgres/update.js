@@ -121,17 +121,32 @@ async function toggleLogBots (guildID) {
 // once that write has finished: if it failed, the row is back in the buffer with the new text (a newer
 // edit may have changed it since, so it is left alone); if it was saved, Postgres gets the new text,
 // unless the message was deleted meanwhile.
+// UPDATEs of one message run one after another, in the order the edits came, so an older edit's text can
+// never land after a newer one's (separate pool connections are not ordered).
+const queued = new Map() // message id -> its last queued UPDATE (never rejects)
+function inOrder (id, run) {
+  const result = (queued.get(id) ?? Promise.resolve()).then(run)
+  const tail = result.catch(() => {})
+  queued.set(id, tail)
+  tail.then(() => { if (queued.get(id) === tail) queued.delete(id) })
+  return result
+}
+
 async function updateMessageByID (id, content) {
   const { storedContent } = require('../../../bot/utils/messageText')
   const stored = storedContent(content)
   const where = batcher.updateMessage(id, stored)
   if (where === 'buffered') return
-  if (where === 'writing') {
-    await batcher.settled(id)
-    if (batcher.isBuffered(id) || batcher.isForgotten(id)) return
-  }
-  return await pool.query('UPDATE messages SET content=$1 WHERE id=$2', [aes.encrypt(stored), id])
+  return inOrder(id, async () => {
+    if (where === 'writing') {
+      await batcher.settled(id)
+      if (batcher.isBuffered(id) || batcher.isForgotten(id)) return
+    }
+    return await pool.query('UPDATE messages SET content=$1 WHERE id=$2', [aes.encrypt(stored), id])
+  })
 }
+// Resolves once the queued UPDATEs have run (shutdown waits for it before Postgres closes).
+updateMessageByID.settled = () => Promise.allSettled([...queued.values()])
 
 exports.toggleLogBots = toggleLogBots
 exports.disableEvent = disableEvent

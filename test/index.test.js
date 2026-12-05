@@ -79,6 +79,7 @@ test('the bot prepares, registers listeners on its client, then logs in with BOT
   assert.equal(order.lifecycle.flushLogs, require('../src/bot/modules/webhooksender').flushQueued)
   // The message store gets the timed DELETE retry and the shutdown step.
   assert.equal(order.lifecycle.messageStore, require('../src/bot/utils/storedMessages').botMessageStore())
+  assert.equal(order.lifecycle.settleEdits, require('../src/db/interfaces/postgres/update').updateMessageByID.settled)
 })
 
 test('logger.fatal during startup goes to the bot\'s shutdown, and the bot does not log in', async () => {

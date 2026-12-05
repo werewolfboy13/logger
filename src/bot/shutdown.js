@@ -67,7 +67,9 @@ const delay = ms => new Promise(resolve => { const t = setTimeout(resolve, ms); 
 // Deleted messages still being removed are finished, and failed DELETEs retried, right after the
 // disconnect, within deletesMs. If any may be left in storage the step fails, so it is logged and the
 // bot exits 1.
-function shutdownSteps ({ stopTimers, client, batcher, messageStore, pgPool, redis, flushLogs, disconnectMs = 2000, flushLogsMs = 1500, deletesMs = 2000 }) {
+//
+// settleEdits waits for edits still being stored (their UPDATEs wait for their message's write).
+function shutdownSteps ({ stopTimers, client, batcher, messageStore, pgPool, redis, flushLogs, settleEdits, disconnectMs = 2000, flushLogsMs = 1500, deletesMs = 2000 }) {
   return [
     { name: 'stop timers', run: async () => stopTimers() },
     { name: 'disconnect from Discord', run: () => Promise.race([client.destroy(), delay(disconnectMs)]) },
@@ -82,6 +84,7 @@ function shutdownSteps ({ stopTimers, client, batcher, messageStore, pgPool, red
           await batcher.flush()
         } catch {}
         await batcher.flush()
+        if (settleEdits) await settleEdits()
       }
     },
     { name: 'close Postgres', run: () => new Promise(resolve => pgPool.end(resolve)) },
