@@ -2,7 +2,7 @@ const { Events, AuditLogEvent } = require('discord.js')
 const { findAuditEntry } = require('../utils/auditLog')
 const { getAuthorField, getEmbedFooter, userInfo, idField, reasonText, timeAndAgo } = require('../utils/embeds')
 const { formatUser } = require('../utils/formatUser')
-const { logsEvent } = require('../utils/logSettings')
+const { canPost } = require('../utils/logSettings')
 const { truncate } = require('../utils/messageText')
 
 // A kick entry for the member this recent is this removal. Short, so a past kick of someone who came
@@ -18,7 +18,7 @@ function createHandler ({ client, cacheGuild, send, findEntry = findAuditEntry, 
     if (member.id === client.user.id) return // the bot was removed: guildDelete handles it
     if (!client.guildSettingsCache[guild.id]) await cacheGuild(guild.id)
     const settings = client.guildSettingsCache[guild.id]
-    if (!logsEvent(settings, 'guildMemberKick') && !logsEvent(settings, 'guildMemberRemove')) return
+    if (!canPost(client, settings, 'guildMemberKick') && !canPost(client, settings, 'guildMemberRemove')) return
 
     const kick = await findEntry(guild, { type: AuditLogEvent.MemberKick, targetId: member.id, maxAgeMs: KICK_MAX_AGE_MS, since: now() }, logger)
     const user = member.user

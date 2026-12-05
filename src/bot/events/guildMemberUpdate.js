@@ -3,7 +3,7 @@ const markdownEscape = require('markdown-escape')
 const { findAuditEntry, changeOf } = require('../utils/auditLog')
 const { getAuthorField, getEmbedFooter, idField, reasonText } = require('../utils/embeds')
 const { formatUser } = require('../utils/formatUser')
-const { logsEvent } = require('../utils/logSettings')
+const { logsEvent, canPost } = require('../utils/logSettings')
 const { truncate } = require('../utils/messageText')
 
 // An audit entry for the member this recent is this role or timeout change.
@@ -51,8 +51,8 @@ function createHandler ({ client, cacheGuild, send, findEntry = findAuditEntry, 
       })
     }
 
-    const boosted = Boolean(member.premiumSinceTimestamp)
-    if (known && Boolean(oldMember.premiumSinceTimestamp) !== boosted && logs('guildMemberBoostUpdate')) {
+    const boosted = isBoosting(member)
+    if (known && isBoosting(oldMember) !== boosted && logs('guildMemberBoostUpdate')) {
       await send({
         guildID: guild.id,
         eventName: 'guildMemberBoostUpdate',
@@ -60,15 +60,21 @@ function createHandler ({ client, cacheGuild, send, findEntry = findAuditEntry, 
       })
     }
 
-    if (!logs('guildMemberUpdate')) return
+    if (!canPost(client, settings, 'guildMemberUpdate')) return
     const rolesChanged = !known || !sameRoles(oldMember, member)
     const timeoutChanged = !known || activeTimeout(oldMember, now()) !== activeTimeout(member, now())
     if (!rolesChanged && !timeoutChanged) return
 
     // Role and timeout changes are logged only with their audit entry (who did it), like upstream:
-    // without one, nothing is sent. When only one kind changed, only that type is fetched.
-    const isRoleEntry = e => e.action === AuditLogEvent.MemberRoleUpdate
-    const isTimeoutEntry = e => e.action === AuditLogEvent.MemberUpdate && Boolean(changeOf(e, 'communication_disabled_until'))
+    // without one, nothing is sent. When only one kind changed, only that type is fetched. When the old
+    // member is known, the entry must be this change: two changes moments apart are not both shown as
+    // the newer one.
+    const isRoleEntry = e => e.action === AuditLogEvent.MemberRoleUpdate && (!known || rolesMatch(e, oldMember, member))
+    const isTimeoutEntry = e => {
+      const change = e.action === AuditLogEvent.MemberUpdate && changeOf(e, 'communication_disabled_until')
+      if (!change) return false
+      return !known || (Date.parse(change.new ?? '') || null) === (member.communicationDisabledUntilTimestamp ?? null)
+    }
     const both = rolesChanged && timeoutChanged
     const entry = await findEntry(guild, {
       type: both ? undefined : rolesChanged ? AuditLogEvent.MemberRoleUpdate : AuditLogEvent.MemberUpdate,
@@ -140,6 +146,22 @@ function createHandler ({ client, cacheGuild, send, findEntry = findAuditEntry, 
 function activeTimeout (member, at) {
   const until = member.communicationDisabledUntilTimestamp ?? null
   return until && until > at ? until : null
+}
+
+// Boosting: has the server's booster role, or, where there is none, a boost date. The role is the
+// surer sign: discord.js emits no update when only the boost date changes.
+function isBoosting (member) {
+  const boosterRole = member.guild.roles.premiumSubscriberRole
+  return boosterRole ? member.roles.cache.has(boosterRole.id) : Boolean(member.premiumSinceTimestamp)
+}
+
+// Whether a role audit entry added and removed exactly the roles that changed between the two.
+function rolesMatch (entry, oldMember, member) {
+  const ids = key => new Set((changeOf(entry, key)?.new ?? []).map(r => r.id))
+  const same = (a, b) => a.size === b.size && [...a].every(id => b.has(id))
+  const added = new Set(member.roles.cache.filter((_, id) => !oldMember.roles.cache.has(id)).keys())
+  const removed = new Set(oldMember.roles.cache.filter((_, id) => !member.roles.cache.has(id)).keys())
+  return same(ids('$add'), added) && same(ids('$remove'), removed)
 }
 
 function sameRoles (a, b) {

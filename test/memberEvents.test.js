@@ -2,6 +2,7 @@ const test = require('node:test')
 const assert = require('node:assert/strict')
 const { Collection, Events, AuditLogEvent, GuildFeature, PermissionFlagsBits } = require('discord.js')
 const { fakeLogger } = require('./helpers')
+const { createInviteCache } = require('../src/bot/modules/invitecache')
 
 process.env.AES_KEY = process.env.AES_KEY || 'test-key'
 const load = name => require(`../src/bot/events/${name}.js`)
@@ -96,18 +97,18 @@ test('a ban is logged with who banned and why', async () => {
   assert.equal(fieldsOf(pkg).Reason, 'spam')
   assert.match(fieldsOf(pkg).ID, /User = u1\nPerpetrator = mod/)
   assert.equal(pkg.embeds[0].footer.text, 'namemod')
-  assert.deepEqual(find.calls[0], { type: AuditLogEvent.MemberBanAdd, targetId: 'u1', maxAgeMs: 60000, since: 9000 })
+  assert.deepEqual(find.calls[0], { type: AuditLogEvent.MemberBanAdd, targetId: 'u1', maxAgeMs: 15000, since: 9000 })
 })
 
-test('a ban without an audit entry looks again once, then is logged with an unknown perpetrator', async () => {
+test('a ban without an audit entry looks, waits, looks again, then is logged with an unknown perpetrator', async () => {
   const send = recorder()
-  const waits = []
-  const find = entries(null, null)
-  const handle = load('guildBanAdd').createHandler({ send, findEntry: find, wait: async ms => waits.push(ms), now: () => 9000 })
+  const steps = []
+  let t = 9000
+  const find = async (guild, opts) => { steps.push(['look', opts.since]); return null }
+  const handle = load('guildBanAdd').createHandler({ send, findEntry: find, wait: async ms => { steps.push(['wait', ms]); t += ms }, now: () => t++ })
   await handle({ guild: guildWith(), user: user('u1'), reason: null })
-  assert.deepEqual(waits, [load('guildBanAdd').RETRY_MS])
-  assert.equal(find.calls.length, 2)
-  assert.equal(find.calls[1].since, 9000, 'the window still starts at the event')
+  // the window starts at the event for both looks, though the clock moved on
+  assert.deepEqual(steps, [['look', 9000], ['wait', load('guildBanAdd').RETRY_MS], ['look', 9000]])
   assert.match(fieldsOf(send.sent[0]).ID, /Perpetrator = Unknown/)
   assert.equal(fieldsOf(send.sent[0]).Reason, 'None provided')
   assert.equal(send.sent[0].embeds[0].footer, undefined, 'the sender adds the bot footer')
@@ -140,22 +141,68 @@ function inviteCacheWith (cached = []) {
     saved,
     formatInvite: (i) => ({ code: i.code, channel: i.channelId, uses: `${i.uses}${i.maxUses ? `/${i.maxUses}` : ''}` }),
     getCachedInvites: async () => cached,
-    cacheInvitesWhole: async (id, list) => { saved.push([id, list]) }
+    cacheInvitesWhole: async (id, list) => { saved.push([id, list]) },
+    recentlyDeleted: () => new Set()
   }
 }
 
-test('a join shows the invite whose uses went up, and refreshes the cache', async () => {
+// The real invite cache over an in-memory Redis, with a log of reads, writes and fetches in order.
+function realInviteCache (steps) {
+  const data = new Map()
+  const redis = {
+    get: async k => { steps.push('read'); return data.get(k) ?? null },
+    set: async (k, v) => { steps.push('write'); data.set(k, v) },
+    del: async k => { data.delete(k) }
+  }
+  return createInviteCache({ redis, aes: { encrypt: s => `E:${s}`, decrypt: s => s.slice(2) } })
+}
+function guildFetching (steps, invites, extra) {
+  const guild = guildWith(extra)
+  guild.invites.fetch = async () => { steps.push('fetch'); return new Collection(invites.map(i => [i.code, i])) }
+  return guild
+}
+
+test('a join shows the invite whose uses went up; the cache is read before the fetch, then refreshed', async () => {
+  const steps = []
+  const inviteCache = realInviteCache(steps)
+  await inviteCache.cacheInvitesWhole('g1', [{ code: 'abc', uses: 3, maxUses: 0, channelId: 'c1' }, { code: 'def', uses: 1, maxUses: 0, channelId: 'c1' }])
+  steps.length = 0
+  const guild = guildFetching(steps, [{ code: 'abc', uses: 4, maxUses: 0, channelId: 'c1' }, { code: 'def', uses: 1, maxUses: 0, channelId: 'c1' }])
   const send = recorder()
-  const guild = guildWith({ invites: [{ code: 'abc', uses: 4, maxUses: 0, channelId: 'c1' }, { code: 'def', uses: 1, maxUses: 0, channelId: 'c1' }] })
-  const inviteCache = inviteCacheWith([{ code: 'abc', uses: '3' }, { code: 'def', uses: '1' }])
   const handle = load('guildMemberAdd').createHandler({ inviteCache, send, logger: fakeLogger(), now: () => 86400000 * 10 })
   await handle(memberOf(guild, user('u1')))
+  assert.deepEqual(steps, ['read', 'fetch', 'write'])
   const f = fieldsOf(send.sent[0])
   assert.equal(f['Invite Used'], 'abc with 4 uses')
   assert.equal(f['Account Age'], '**10** days')
   assert.equal(f['Member Count'], (1234).toLocaleString())
   assert.match(f.ID, /Member = u1\nGuild = g1/)
-  assert.deepEqual(inviteCache.saved[0], ['g1', [{ code: 'abc', channel: 'c1', uses: '4' }, { code: 'def', channel: 'c1', uses: '1' }]])
+  assert.deepEqual((await inviteCache.getCachedInvites('g1')).map(i => i.uses), ['4', '1'])
+})
+
+test('a join through a one-use invite Discord just deleted shows that invite', async () => {
+  const steps = []
+  const inviteCache = realInviteCache(steps)
+  await inviteCache.cacheInvitesWhole('g1', [{ code: 'once', uses: 0, maxUses: 1, channelId: 'c1' }, { code: 'stale', uses: 4, maxUses: 5, channelId: 'c1' }])
+  // the delete arrives first; its cache removal waits (inviteDelete), the note is made at once
+  load('inviteDelete').createHandler({ inviteCache, wait: () => new Promise(() => {}) })({ code: 'once', guild: { id: 'g1' } }) // never finishes waiting
+  const send = recorder()
+  const handle = load('guildMemberAdd').createHandler({ inviteCache, send, logger: fakeLogger() })
+  await handle(memberOf(guildFetching(steps, [], { vanity: 'cool' }), user('u1')))
+  assert.equal(fieldsOf(send.sent[0])['Invite Used'], 'once with 1/1 uses')
+  // 'stale' also vanished at its last use but was never reported deleted: not credited (vanity shown)
+  await inviteCache.cacheInvitesWhole('g1', [{ code: 'stale', uses: 4, maxUses: 5, channelId: 'c1' }])
+  await handle(memberOf(guildFetching(steps, [], { vanity: 'cool' }), user('u2')))
+  assert.equal(fieldsOf(send.sent[1])['Invite Used'], 'Server vanity')
+})
+
+test('a join when several invites went up shows no invite, not a guess', async () => {
+  const steps = []
+  const inviteCache = realInviteCache(steps)
+  await inviteCache.cacheInvitesWhole('g1', [{ code: 'a', uses: 1, channelId: 'c1' }, { code: 'b', uses: 1, channelId: 'c1' }])
+  const send = recorder()
+  await load('guildMemberAdd').createHandler({ inviteCache, send, logger: fakeLogger() })(memberOf(guildFetching(steps, [{ code: 'a', uses: 2, channelId: 'c1' }, { code: 'b', uses: 2, channelId: 'c1' }], { vanity: 'cool' }), user('u1', { bot: true })))
+  assert.equal(fieldsOf(send.sent[0])['Invite Used'], undefined)
 })
 
 test('a join without Manage Server, or when the invites cannot be read, is still logged', async () => {
@@ -337,7 +384,7 @@ test('a role change without an audit entry is not logged, like upstream', async 
 
 test('the external plus emoji is used when @everyone may use external emojis in the log channel', async () => {
   const guild = guildWith({ roles: [role('r1', 'Mods')] })
-  const channel = { permissionsFor: who => ({ has: f => who === guild.roles.everyone && f === PermissionFlagsBits.UseExternalEmojis }) }
+  const channel = { permissionsFor: who => ({ has: f => who !== guild.roles.everyone || f === PermissionFlagsBits.UseExternalEmojis }) }
   const entry = { action: AuditLogEvent.MemberRoleUpdate, executor: user('mod'), changes: [{ key: '$add', new: [{ id: 'r1', name: 'Mods' }] }] }
   const { handle, send } = updateHandler({ channels: new Map([['log1', channel]]), find: entries(entry) })
   const u = user('u1')
@@ -417,17 +464,64 @@ test('an uncached old member: only the audit log says what changed', async () =>
   assert.equal(send.sent.length, 0, 'no entry and nothing known: nothing to log')
 })
 
+test('an audit entry for another role change moments ago is not shown as this one', async () => {
+  const guild = guildWith({ roles: [role('r1', 'Verified'), role('r2', 'Member')] })
+  const u = user('u1')
+  const newer = { action: AuditLogEvent.MemberRoleUpdate, executor: user('mod'), changes: [{ key: '$add', new: [{ id: 'r2', name: 'Member' }] }] }
+  const { handle, send, find } = updateHandler({ find: entries(null) })
+  // this update added r1; the newest entry (r2, a second later) does not match it
+  await handle(memberOf(guild, u), memberOf(guild, u, { roles: [guild.roles.cache.get('r1')] }))
+  assert.equal(find.calls[0].matches(newer), false)
+  assert.equal(find.calls[0].matches({ ...newer, changes: [{ key: '$add', new: [{ id: 'r1' }] }] }), true)
+  assert.equal(send.sent.length, 0)
+})
+
+test('a timeout entry must match the timeout the member has now', async () => {
+  const guild = guildWith()
+  const u = user('u1')
+  const { handle, find } = updateHandler({ find: entries(null) })
+  await handle(memberOf(guild, u, { communicationDisabledUntilTimestamp: 90000000 }), memberOf(guild, u))
+  const set = { action: AuditLogEvent.MemberUpdate, changes: [{ key: 'communication_disabled_until', new: new Date(90000000).toISOString() }] }
+  const removed = { action: AuditLogEvent.MemberUpdate, changes: [{ key: 'communication_disabled_until', old: new Date(90000000).toISOString() }] }
+  assert.equal(find.calls[0].matches(set), false, 'the member is no longer timed out')
+  assert.equal(find.calls[0].matches(removed), true)
+})
+
+test('roles and timeouts are not looked up when the log channel does not let the bot post', async () => {
+  const guild = guildWith({ roles: [role('r1', 'Mods')] })
+  const noWebhooks = { permissionsFor: () => ({ has: f => f !== PermissionFlagsBits.ManageWebhooks }) }
+  const u = user('u1')
+  const { handle, find } = updateHandler({ channels: new Map([['log1', noWebhooks]]) })
+  await handle(memberOf(guild, u), memberOf(guild, u, { roles: [guild.roles.cache.get('r1')] }))
+  assert.equal(find.calls.length, 0)
+  const send = recorder()
+  const removeFind = entries()
+  await load('guildMemberRemove').createHandler({ client: clientWith(settingsWith({ logs: ALL }), new Map([['log1', noWebhooks]])), cacheGuild: async () => {}, send, findEntry: removeFind, logger: fakeLogger() })(memberOf(guild, u))
+  assert.equal(removeFind.calls.length + send.sent.length, 0)
+})
+
+test('with a booster role, boosting follows the role (the boost date alone sends no update)', async () => {
+  const guild = guildWith({ roles: [role('rb', 'Booster')] })
+  guild.roles.premiumSubscriberRole = guild.roles.cache.get('rb')
+  const u = user('u1')
+  const { handle, send } = updateHandler()
+  // the date was already set (an update discord.js did not emit); the role arrives now
+  await handle(memberOf(guild, u, { premiumSinceTimestamp: 500 }), memberOf(guild, u, { premiumSinceTimestamp: 500, roles: [guild.roles.cache.get('rb')] }))
+  await handle(memberOf(guild, u, { roles: [guild.roles.cache.get('rb')] }), memberOf(guild, u))
+  assert.deepEqual(send.sent.filter(p => p.eventName === 'guildMemberBoostUpdate').map(p => p.embeds[0].description), ['<@u1> has boosted the server.', '<@u1> has stopped boosting the server.'])
+})
+
 // invites, joining and leaving servers
 
 test('invite events keep the cache, in every server', async () => {
   const calls = []
   const inviteCache = { insertInvite: async (...a) => calls.push(['insert', ...a]), deleteInvite: async (...a) => calls.push(['delete', ...a]) }
-  const waits = []
+  inviteCache.noteDeleted = (...a) => calls.push(['note', ...a])
   await load('inviteCreate').createHandler({ inviteCache })({ code: 'abc', guild: { id: 'g1' } })
   await load('inviteCreate').createHandler({ inviteCache })({ code: 'dm', guild: null })
-  await load('inviteDelete').createHandler({ inviteCache, wait: async ms => waits.push(ms) })({ code: 'abc', guild: { id: 'g1' } })
-  assert.deepEqual(calls.map(c => [c[0], c[1], c[2].code ?? c[2]]), [['insert', 'g1', 'abc'], ['delete', 'g1', 'abc']])
-  assert.deepEqual(waits, [load('inviteDelete').DELAY_MS])
+  await load('inviteDelete').createHandler({ inviteCache, wait: async ms => calls.push(['wait', ms]) })({ code: 'abc', guild: { id: 'g1' } })
+  // noted at once, removed from the cache after the wait
+  assert.deepEqual(calls.map(c => c.map(x => x?.code ?? x)), [['insert', 'g1', 'abc'], ['note', 'g1', 'abc'], ['wait', load('inviteDelete').DELAY_MS], ['delete', 'g1', 'abc']])
 })
 
 test('joining a server creates and caches its settings; leaving deletes them', async () => {

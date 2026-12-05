@@ -29,20 +29,24 @@ function createHandler ({ inviteCache, send, logger, now = Date.now }) {
   }
 }
 
-// How the member got in, or null when unknown. Refreshes the cached invites for the next join.
+// How the member got in, or null when unknown. Refreshes the cached invites for the next join. The
+// cache is read before the server's invites are fetched: a one-use invite spent by this join is then
+// still in it, however slow the fetch.
 async function inviteUsed (member, inviteCache, logger) {
   const { guild } = member
   if (!guild.members.me?.permissions.has(PermissionFlagsBits.ManageGuild)) return null
+  let result
   try {
-    const current = (await guild.invites.fetch({ cache: false })).map(i => inviteCache.formatInvite(i, false))
     const cached = await inviteCache.getCachedInvites(guild.id)
+    const current = (await guild.invites.fetch({ cache: false })).map(i => inviteCache.formatInvite(i, false))
     await inviteCache.cacheInvitesWhole(guild.id, current)
-    const used = findUsedInvite(current, cached)
-    if (used) return `${used.code} with ${used.uses} uses`
+    result = findUsedInvite(current, cached, inviteCache.recentlyDeleted(guild.id))
   } catch (e) {
     logger.warn(`Finding the invite used to join ${guild.id} failed: ${e?.code ?? ''} ${e?.message ?? e}`)
     return null
   }
+  if (result.invite) return `${result.invite.code} with ${result.invite.uses} uses`
+  if (result.unsure) return null
   if (member.user.bot) return 'OAuth flow'
   if (guild.vanityURLCode) return 'Server vanity'
   return null

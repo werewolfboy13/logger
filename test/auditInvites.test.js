@@ -3,7 +3,7 @@ const assert = require('node:assert/strict')
 const { Collection, AuditLogEvent, PermissionFlagsBits } = require('discord.js')
 const { fakeLogger } = require('./helpers')
 const { findAuditEntry, changeOf } = require('../src/bot/utils/auditLog')
-const { createInviteCache, findUsedInvite, parseUses } = require('../src/bot/modules/invitecache')
+const { createInviteCache, findUsedInvite, parseUses, RECENT_DELETE_MS } = require('../src/bot/modules/invitecache')
 
 // audit log helper
 
@@ -123,6 +123,12 @@ test('a cache that cannot be read counts as empty', async () => {
   assert.deepEqual(await cache.getCachedInvites('g1'), [])
   redis.data.set('linvites-g1', '{not json')
   assert.deepEqual(await cache.getCachedInvites('g1'), [])
+  // decrypted with another key: garbage codes, not an error
+  redis.data.set('linvites-g1', JSON.stringify([{ code: 'E:\u0001\u00ff?', channel: 'c1', uses: '1' }]))
+  assert.deepEqual(await cache.getCachedInvites('g1'), [])
+  // the same code twice (an old bug wrote every code as the deleted one)
+  redis.data.set('linvites-g1', JSON.stringify([{ code: 'E:dup', channel: 'c1', uses: '1' }, { code: 'E:dup', channel: 'c1', uses: '2' }]))
+  assert.deepEqual(await cache.getCachedInvites('g1'), [])
   await cache.deleteInvites('g1')
   assert.equal(redis.data.has('linvites-g1'), false)
 })
@@ -135,22 +141,66 @@ test('parseUses reads both formats', () => {
 
 test('findUsedInvite: the one invite whose uses went up', () => {
   const cached = [{ code: 'a', uses: '1' }, { code: 'b', uses: '4/10' }]
-  assert.equal(findUsedInvite([{ code: 'a', uses: '1' }, { code: 'b', uses: '5/10' }], cached).code, 'b')
+  assert.deepEqual(findUsedInvite([{ code: 'a', uses: '1' }, { code: 'b', uses: '5/10' }], cached), { invite: { code: 'b', uses: '5/10' }, unsure: false })
   // a new invite the cache never saw does not count, nor does a code missing from the cache
-  assert.equal(findUsedInvite([{ code: 'a', uses: '2' }, { code: 'b', uses: '4/10' }, { code: 'z', uses: '9' }], cached).code, 'a')
+  assert.equal(findUsedInvite([{ code: 'a', uses: '2' }, { code: 'b', uses: '4/10' }, { code: 'z', uses: '9' }], cached).invite.code, 'a')
 })
 
-test('findUsedInvite: unsure when several went up, nothing changed, or the cache is empty', () => {
+test('findUsedInvite: unsure when several went up; nothing when nothing changed or the cache is empty', () => {
   const cached = [{ code: 'a', uses: '1' }, { code: 'b', uses: '4' }]
-  assert.equal(findUsedInvite([{ code: 'a', uses: '2' }, { code: 'b', uses: '5' }], cached), null)
-  assert.equal(findUsedInvite([{ code: 'a', uses: '1' }, { code: 'b', uses: '4' }], cached), null)
-  assert.equal(findUsedInvite([{ code: 'a', uses: '3' }], []), null)
+  assert.deepEqual(findUsedInvite([{ code: 'a', uses: '2' }, { code: 'b', uses: '5' }], cached), { invite: null, unsure: true })
+  assert.deepEqual(findUsedInvite([{ code: 'a', uses: '1' }, { code: 'b', uses: '4' }], cached), { invite: null, unsure: false })
+  assert.deepEqual(findUsedInvite([{ code: 'a', uses: '3' }], []), { invite: null, unsure: false })
 })
 
-test('findUsedInvite: an invite gone after its last use was the one used', () => {
+test('findUsedInvite: an invite gone at its last use counts only when Discord just said it was deleted', () => {
   const cached = [{ code: 'a', uses: '1' }, { code: 'once', uses: '0/1' }, { code: 'big', uses: '3/10' }]
-  const used = findUsedInvite([{ code: 'a', uses: '1' }, { code: 'big', uses: '3/10' }], cached)
-  assert.deepEqual(used, { code: 'once', uses: '1/1' })
-  // gone but not at its last use (deleted by hand): unknown
-  assert.equal(findUsedInvite([{ code: 'a', uses: '1' }, { code: 'once', uses: '0/1' }], cached), null)
+  const current = [{ code: 'a', uses: '1' }, { code: 'big', uses: '3/10' }]
+  assert.deepEqual(findUsedInvite(current, cached, new Set(['once'])), { invite: { code: 'once', uses: '1/1' }, unsure: false })
+  // left over in the cache (a delete the bot missed, an old cache): not credited
+  assert.deepEqual(findUsedInvite(current, cached, new Set()), { invite: null, unsure: false })
+  assert.deepEqual(findUsedInvite(current, cached), { invite: null, unsure: false })
+  // deleted but not at its last use (revoked by hand): not credited
+  assert.deepEqual(findUsedInvite([{ code: 'a', uses: '1' }, { code: 'once', uses: '0/1' }], cached, new Set(['big'])), { invite: null, unsure: false })
+  // two spent invites just deleted: unsure
+  const two = [{ code: 'x', uses: '0/1' }, { code: 'y', uses: '1/2' }]
+  assert.deepEqual(findUsedInvite([], two, new Set(['x', 'y'])), { invite: null, unsure: true })
+})
+
+test('recent deletes are kept RECENT_DELETE_MS, per server', () => {
+  let t = 0
+  const cache = createInviteCache({ redis: fakeRedis(), aes, now: () => t })
+  cache.noteDeleted('g1', 'abc')
+  cache.noteDeleted('g2', 'zzz')
+  t = RECENT_DELETE_MS
+  assert.deepEqual([...cache.recentlyDeleted('g1')], ['abc'])
+  t = RECENT_DELETE_MS + 1
+  assert.deepEqual([...cache.recentlyDeleted('g1')], [])
+  assert.deepEqual([...cache.recentlyDeleted('g3')], [])
+})
+
+test('changes to one server\'s invite cache run one at a time', async () => {
+  const redis = fakeRedis()
+  // reads and writes take a turn of the event loop, so unqueued changes would interleave
+  const slow = { ...redis, get: async k => { await new Promise(resolve => setImmediate(resolve)); return redis.get(k) } }
+  const cache = createInviteCache({ redis: slow, aes })
+  await cache.cacheInvitesWhole('g1', [djsInvite('keep', 0), djsInvite('d1', 0), djsInvite('d2', 0)])
+  await Promise.all([
+    cache.insertInvite('g1', djsInvite('i1', 0)),
+    cache.insertInvite('g1', djsInvite('i2', 0)),
+    cache.deleteInvite('g1', 'd1'),
+    cache.deleteInvite('g1', 'd2'),
+    cache.insertInvite('g1', djsInvite('i3', 0))
+  ])
+  assert.deepEqual((await cache.getCachedInvites('g1')).map(i => i.code).sort(), ['i1', 'i2', 'i3', 'keep'])
+})
+
+test('a failed change does not block the next one', async () => {
+  const redis = fakeRedis()
+  let fail = true
+  const flaky = { ...redis, get: async k => { if (fail) { fail = false; throw new Error('redis down') } return redis.get(k) } }
+  const cache = createInviteCache({ redis: flaky, aes })
+  await assert.rejects(cache.insertInvite('g1', djsInvite('a', 0)), /redis down/)
+  await cache.insertInvite('g1', djsInvite('b', 0))
+  assert.deepEqual((await cache.getCachedInvites('g1')).map(i => i.code), ['b'])
 })
