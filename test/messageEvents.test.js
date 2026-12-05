@@ -538,3 +538,19 @@ test('each message event\'s default handler is wired to the bot\'s real modules'
     ['forget', ['m1']], ['cacheGuild', 'g1'], ['send', 'messageDeleteBulk']
   ])
 })
+
+test('a failing store does not drop the edit log; the failure is logged', async () => {
+  const logger = fakeLogger()
+  const sent = []
+  const handle = load('messageUpdate').createHandler({
+    client: clientWith(),
+    cacheGuild: async () => {},
+    findStored: async id => ({ id, content: 'old' }),
+    updateStored: async () => { throw new Error('db down') },
+    send: async pkg => sent.push(pkg),
+    logger
+  })
+  await handle({}, edited())
+  assert.equal(sent.length, 1)
+  assert.match(logger.calls.warn[0][0], /Storing an edited message failed: db down/)
+})

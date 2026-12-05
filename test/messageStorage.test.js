@@ -19,9 +19,13 @@ const batchUpdates = []
 stub('db/clients/postgres.js', { query: async (sql, args) => { queries.push([sql, args]); return { rows: [] } } })
 stub('db/messageBatcher.js', {
   addItem: async row => batchRows.push(row),
-  updateMessage: (id, content) => { batchUpdates.push([id, content]); return id === 'buffered' ? 'buffered' : id === 'writing' ? 'writing' : null },
-  settled: async () => { queries.push(['settled']) }
+  updateMessage: (id, content) => { batchUpdates.push([id, content]); return id === 'buffered' ? 'buffered' : id.startsWith('writing') ? 'writing' : null },
+  settled: id => { queries.push(['settled', id]); return writeDone },
+  isBuffered: id => id === 'writing-failed',
+  isForgotten: id => id === 'writing-deleted'
 })
+let finishWrite
+let writeDone = Promise.resolve()
 const aes = require('../src/db/aes')
 const reset = () => { queries.length = 0; batchRows.length = 0; batchUpdates.length = 0 }
 
@@ -48,13 +52,27 @@ test('an edit is stored the same way as a new message, in the buffer or in Postg
   assert.equal(aes.decrypt(content), '\\*\\*now\\*\\*')
 })
 
-test('an edit of a message in a running write is changed in memory, then in Postgres once the write ends', async () => {
+test('an edit of a message in a running write is changed in memory, then in Postgres once that write ends', async () => {
+  reset()
+  writeDone = new Promise(resolve => { finishWrite = resolve })
+  const { updateMessageByID } = fresh('db/interfaces/postgres/update.js')
+  const updating = updateMessageByID('writing', 'now')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(batchUpdates, [['writing', 'now']])
+  assert.deepEqual(queries, [['settled', 'writing']], 'no UPDATE before the write has finished')
+  finishWrite()
+  await updating
+  assert.match(queries[1][0], /^UPDATE messages/)
+  assert.equal(queries[1][1][1], 'writing')
+  writeDone = Promise.resolve()
+})
+
+test('after the write: no UPDATE if it failed (the row is back in the buffer) or the message was deleted', async () => {
   reset()
   const { updateMessageByID } = fresh('db/interfaces/postgres/update.js')
-  await updateMessageByID('writing', 'now')
-  assert.deepEqual(batchUpdates, [['writing', 'now']])
-  assert.deepEqual(queries.map(q => q[0].startsWith('UPDATE') ? 'UPDATE' : q[0]), ['settled', 'UPDATE'])
-  assert.equal(queries[1][1][1], 'writing')
+  await updateMessageByID('writing-failed', 'now')
+  await updateMessageByID('writing-deleted', 'now')
+  assert.deepEqual(queries, [['settled', 'writing-failed'], ['settled', 'writing-deleted']])
 })
 
 test('several messages are read decrypted, and none is an empty list', async () => {

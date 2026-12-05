@@ -139,6 +139,7 @@ function createBatcher ({
       row[2] = aes.encrypt(content || 'None')
       return 'buffered'
     }
+    if (isForgotten(messageID)) return null
     for (const rows of inFlight.values()) {
       const writing = rows.find(m => m[0] === messageID)
       if (writing) {
@@ -170,12 +171,21 @@ function createBatcher ({
     return before - batch.length
   }
 
-  // Resolves once the writes running now have finished (saved, or put back in the buffer).
-  function settled () {
-    return Promise.allSettled([...inFlight.keys()])
+  // Resolves once the writes running now have finished (saved, or put back in the buffer). With an id,
+  // only the writes holding that message are waited for.
+  function settled (messageID) {
+    const writes = [...inFlight.entries()]
+      .filter(([, rows]) => messageID === undefined || rows.some(m => m[0] === messageID))
+      .map(([write]) => write)
+    return Promise.allSettled(writes)
   }
 
-  return { addItem, submitBatch, flush, getMessage, updateMessage, forget, settled, size: () => batch.length, forgottenCount: () => forgotten.size, batchSize }
+  // Whether a message is in the buffer (not in a running write).
+  function isBuffered (messageID) {
+    return batch.some(m => m[0] === messageID)
+  }
+
+  return { addItem, submitBatch, flush, getMessage, updateMessage, forget, settled, isBuffered, isForgotten, size: () => batch.length, forgottenCount: () => forgotten.size, batchSize }
 }
 
 module.exports = createBatcher({

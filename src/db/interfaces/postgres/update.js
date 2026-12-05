@@ -118,13 +118,18 @@ async function toggleLogBots (guildID) {
 
 // Stores a message's new text, stored the same way as new messages (messageText.storedContent).
 // A message still buffered is changed there. One in a write that is running is changed there too, and
-// in Postgres once that write has finished (it may have stored the old text).
+// once that write has finished: if it failed, the row is back in the buffer with the new text (a newer
+// edit may have changed it since, so it is left alone); if it was saved, Postgres gets the new text,
+// unless the message was deleted meanwhile.
 async function updateMessageByID (id, content) {
   const { storedContent } = require('../../../bot/utils/messageText')
   const stored = storedContent(content)
   const where = batcher.updateMessage(id, stored)
   if (where === 'buffered') return
-  if (where === 'writing') await batcher.settled()
+  if (where === 'writing') {
+    await batcher.settled(id)
+    if (batcher.isBuffered(id) || batcher.isForgotten(id)) return
+  }
   return await pool.query('UPDATE messages SET content=$1 WHERE id=$2', [aes.encrypt(stored), id])
 }
 

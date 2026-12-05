@@ -367,3 +367,45 @@ test('an edit reaches a row in a running write too, and says where the row was',
   await writing
   assert.equal(b.getMessage('1').content, 'two')
 })
+
+test('settled(id) waits only for the write holding that message', async () => {
+  const gates = []
+  const pool = { getPostgresClient: async () => ({ query: () => new Promise(resolve => gates.push(resolve)), release () {} }) }
+  const b = createBatcher({ pool, aes, size: '100' })
+  await b.addItem(row('1'))
+  const first = b.submitBatch()
+  await b.addItem(row('2'))
+  const second = b.submitBatch()
+  await tick()
+  let done = false
+  const waiting = b.settled('2').then(() => { done = true })
+  let firstDone = false
+  const waitingFirst = b.settled('1').then(() => { firstDone = true })
+  gates[0]() // the write holding 1 ends: enough for 1, not for 2
+  await first
+  // A deadline, so a settled(1) that waits for write 2 fails instead of hanging.
+  let timer
+  await Promise.race([waitingFirst, new Promise(resolve => { timer = setTimeout(resolve, 200) })]).finally(() => clearTimeout(timer))
+  assert.equal(firstDone, true, 'settled(1) does not wait for the write holding 2')
+  assert.equal(done, false)
+  gates[1]()
+  await second
+  await waiting
+  assert.equal(done, true)
+  assert.equal(b.isBuffered('2'), false)
+})
+
+test('an edit does not touch a deleted message in a running write', async () => {
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  const pool = { getPostgresClient: async () => ({ query: async () => { await gate }, release () {} }) }
+  const b = createBatcher({ pool, aes, size: '100' })
+  await b.addItem(row('1'))
+  const writing = b.flush()
+  await tick()
+  b.forget(['1'])
+  assert.equal(b.updateMessage('1', 'x'), null)
+  assert.equal(b.isForgotten('1'), true)
+  release()
+  await writing
+})

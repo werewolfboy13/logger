@@ -5,7 +5,7 @@ const { isIgnoredChannel, logsEvent } = require('../utils/logSettings')
 
 // An edited message: logged with the text before (from storage) and now, and the stored text updated.
 // Only text changes count: Discord also sends an update when a link preview loads.
-function createHandler ({ client, cacheGuild, findStored, updateStored, send }) {
+function createHandler ({ client, cacheGuild, findStored, updateStored, send, logger = console }) {
   return async (oldMessage, newMessage) => {
     if (!newMessage.guildId || !newMessage.author) return
     if (newMessage.author.id === client.user.id) return
@@ -22,10 +22,14 @@ function createHandler ({ client, cacheGuild, findStored, updateStored, send }) 
     const now = storedContent(newMessage.content)
     if (now === before.content) return // a link preview loading, say: nothing to store or log
 
-    await updateStored(newMessage.id, newMessage.content)
-    // Where edits are not logged the stored text is still updated, so a delete log shows the latest text.
-    if (!logsEvent(settings, 'messageUpdate')) return
-    for (const pkg of editLog(newMessage, before.content, now)) await send(pkg)
+    // Stored whether or not edits are logged, so a delete log shows the latest text. A slow or failing
+    // store does not hold back or drop the log.
+    const storing = updateStored(newMessage.id, newMessage.content)
+      .catch(e => logger.warn(`Storing an edited message failed: ${e?.message ?? e}`))
+    if (logsEvent(settings, 'messageUpdate')) {
+      for (const pkg of editLog(newMessage, before.content, now)) await send(pkg)
+    }
+    await storing
   }
 }
 
@@ -76,7 +80,8 @@ module.exports = {
       cacheGuild: require('../utils/cacheGuild'),
       findStored: id => require('../utils/storedMessages').botMessageStore().find(id),
       updateStored: require('../../db/interfaces/postgres/update').updateMessageByID,
-      send: require('../modules/webhooksender')
+      send: require('../modules/webhooksender'),
+      logger: global.logger
     })
     return handler(...args)
   }
