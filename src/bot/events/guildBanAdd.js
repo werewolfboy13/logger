@@ -1,59 +1,54 @@
-const send = require('../modules/webhooksender')
+const { Events, AuditLogEvent } = require('discord.js')
+const { findAuditEntry } = require('../utils/auditLog')
+const { getAuthorField, getEmbedFooter, userInfo, idField, reasonText } = require('../utils/embeds')
+const { formatUser } = require('../utils/formatUser')
 
-module.exports = {
-  name: 'guildBanAdd',
-  type: 'on',
-  handle: async (guild, user) => {
-    const guildBanAddEvent = {
+// Discord sometimes writes the ban's audit-log entry a moment after sending the event: when the first
+// look finds nothing, the bot looks once more after this long.
+const RETRY_MS = 4000
+// A ban entry for the user this recent is this ban (a user cannot be banned twice without an unban).
+const MAX_AGE_MS = 60000
+
+// A ban, with who banned and why from the audit log. Without an entry the ban is still logged, with
+// an unknown perpetrator.
+function createHandler ({ send, findEntry = findAuditEntry, wait = ms => new Promise(resolve => setTimeout(resolve, ms)), now = Date.now, logger }) {
+  return async ban => {
+    const { guild, user } = ban
+    const since = now()
+    const look = () => findEntry(guild, { type: AuditLogEvent.MemberBanAdd, targetId: user.id, maxAgeMs: MAX_AGE_MS, since }, logger)
+    let entry = await look()
+    if (!entry) {
+      await wait(RETRY_MS)
+      entry = await look()
+    }
+    const perpetrator = entry?.executor ?? null
+    await send({
       guildID: guild.id,
       eventName: 'guildBanAdd',
       embeds: [{
-        author: {
-          name: `${user.username}#${user.discriminator} `,
-          icon_url: user.avatarURL
-        },
-        description: `${user.username}#${user.discriminator} was banned`,
-        fields: [{
-          name: 'User Information',
-          value: `${user.username}#${user.discriminator} (${user.id}) ${user.mention} ${user.bot ? '\nIs a bot' : ''}`
-        }, {
-          name: 'Reason',
-          value: 'None provided'
-        }, {
-          name: 'ID',
-          value: `\`\`\`ini\nUser = ${user.id}\nPerpetrator = Unknown\`\`\``
-        }],
+        author: getAuthorField(user),
+        description: `${formatUser(user)} was banned`,
+        fields: [
+          { name: 'User Information', value: userInfo(user) },
+          { name: 'Reason', value: reasonText(entry?.reason ?? ban.reason) },
+          idField({ User: user.id, Perpetrator: perpetrator?.id ?? 'Unknown' })
+        ],
+        ...(perpetrator ? { footer: getEmbedFooter(perpetrator) } : {}),
         color: 3553599
       }]
-    }
-    /*
-     * Race condition time ladies and gentlemen:
-     * Why the 1 second wait from when the event is received vs fetching audit logs?
-     * The bot fetches audit logs for the ban entry, but Discord is behind on publishing it.
-     * The 1 second wait makes sure the bot gets the new entry on time.
-     * Thanks Discord.
-    */
-    const actionStartedTime = new Date()
-    setTimeout(async () => {
-      const logs = await guild.getAuditLog({ limit: 10, actionType: 22 }).catch(() => {})
-      if (!logs) {
-        global.logger.warn(`Guild Ban Add was unable to fetch audit logs in guild ${guild.name} (${guild.id})`)
-        return
-      }
-      const log = logs.entries.find(e => e.targetID === user.id && actionStartedTime.getTime() - new Date((e.id / 4194304) + 1420070400000).getTime() < 60000)
-      if (!log) {
-        global.logger.warn(`Guild Ban Add on ${guild.name} (${guild.id}) was not able to match a log.`)
-        return
-      }
-      if (!log.user) return
-      const perp = log.user
-      if (log.reason) guildBanAddEvent.embeds[0].fields[1].value = log.reason
-      guildBanAddEvent.embeds[0].fields[2].value = `\`\`\`ini\nUser = ${user.id}\nPerpetrator = ${perp.id}\`\`\``
-      guildBanAddEvent.embeds[0].footer = {
-        text: `${perp.username}#${perp.discriminator}`,
-        icon_url: perp.avatarURL
-      }
-      await send(guildBanAddEvent)
-    }, 5000)
+    })
+  }
+}
+
+let handler = null
+module.exports = {
+  on: Events.GuildBanAdd,
+  guildId: ban => ban.guild.id,
+  settingsName: 'guildBanAdd',
+  createHandler,
+  RETRY_MS,
+  handle: (...args) => {
+    handler ??= createHandler({ send: require('../modules/webhooksender'), logger: global.logger })
+    return handler(...args)
   }
 }

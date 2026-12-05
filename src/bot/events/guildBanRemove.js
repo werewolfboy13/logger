@@ -1,45 +1,43 @@
-const send = require('../modules/webhooksender')
+const { Events, AuditLogEvent } = require('discord.js')
+const { findAuditEntry } = require('../utils/auditLog')
+const { getAuthorField, getEmbedFooter, userInfo, idField, reasonText } = require('../utils/embeds')
+const { formatUser } = require('../utils/formatUser')
 
-module.exports = {
-  name: 'guildBanRemove',
-  type: 'on',
-  handle: async (guild, user) => {
-    const guildBanRemoveEvent = {
+// An unban entry for the user this recent is this unban.
+const MAX_AGE_MS = 10000
+
+// An unban, with who unbanned and why when the audit log has it; logged either way.
+function createHandler ({ send, findEntry = findAuditEntry, now = Date.now, logger }) {
+  return async ban => {
+    const { guild, user } = ban
+    const entry = await findEntry(guild, { type: AuditLogEvent.MemberBanRemove, targetId: user.id, maxAgeMs: MAX_AGE_MS, since: now() }, logger)
+    const perpetrator = entry?.executor ?? null
+    await send({
       guildID: guild.id,
       eventName: 'guildBanRemove',
       embeds: [{
-        author: {
-          name: `${user.username}#${user.discriminator}`,
-          icon_url: user.avatarURL
-        },
-        description: `${user.username}#${user.discriminator} was unbanned`,
-        fields: [{
-          name: 'User Information',
-          value: `${user.username}#${user.discriminator} (${user.id}) ${user.mention} ${user.bot ? '\nIs a bot' : ''}`
-        }, {
-          name: 'Reason',
-          value: 'None provided'
-        }, {
-          name: 'ID',
-          value: `\`\`\`ini\nUser = ${user.id}\nPerpetrator = Unknown\`\`\``
-        }],
+        author: getAuthorField(user),
+        description: `${formatUser(user)} was unbanned`,
+        fields: [
+          { name: 'User Information', value: userInfo(user) },
+          { name: 'Reason', value: reasonText(entry?.reason) },
+          idField({ User: user.id, Perpetrator: perpetrator?.id ?? 'Unknown' })
+        ],
+        ...(perpetrator ? { footer: getEmbedFooter(perpetrator) } : {}),
         color: 3553599
       }]
-    }
-    const logs = await guild.getAuditLog({ limit: 5, actionType: 23 }).catch(() => {})
-    if (!logs) return
-    const log = logs.entries.find(e => e.targetID === user.id && Date.now() - ((e.id / 4194304) + 1420070400000) < 3000)
-    if (log && log.user && log.user.username) { // if the audit log is less than 3 seconds off
-      const perp = log.user
-      if (log.reason) guildBanRemoveEvent.embeds[0].fields[1].value = log.reason
-      guildBanRemoveEvent.embeds[0].fields[2].value = `\`\`\`ini\nUser = ${user.id}\nPerpetrator = ${perp.id}\`\`\``
-      guildBanRemoveEvent.embeds[0].footer = {
-        text: `${perp.username}#${perp.discriminator}`,
-        icon_url: perp.avatarURL
-      }
-      await send(guildBanRemoveEvent)
-    } else {
-      await send(guildBanRemoveEvent)
-    }
+    })
+  }
+}
+
+let handler = null
+module.exports = {
+  on: Events.GuildBanRemove,
+  guildId: ban => ban.guild.id,
+  settingsName: 'guildBanRemove',
+  createHandler,
+  handle: (...args) => {
+    handler ??= createHandler({ send: require('../modules/webhooksender'), logger: global.logger })
+    return handler(...args)
   }
 }

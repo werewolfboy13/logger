@@ -1,171 +1,179 @@
-const send = require('../modules/webhooksender')
-const cacheGuild = require('../utils/cacheGuild')
-const arrayCompare = require('../utils/arraycompare')
+const { Events, AuditLogEvent, GuildFeature, PermissionFlagsBits } = require('discord.js')
 const markdownEscape = require('markdown-escape')
+const { findAuditEntry, changeOf } = require('../utils/auditLog')
+const { getAuthorField, getEmbedFooter, idField, reasonText } = require('../utils/embeds')
+const { formatUser } = require('../utils/formatUser')
+const { logsEvent } = require('../utils/logSettings')
+const { truncate } = require('../utils/messageText')
 
-const canUseExternal = guild => {
-  const logChannelID = global.bot.guildSettingsCache[guild.id].event_logs.guildMemberUpdate
-  if (logChannelID) {
-    const logChannel = global.bot.getChannel(logChannelID)
-    const permOverwrite = !!logChannel.permissionOverwrites.get(guild.id)?.json.useExternalEmojis
-    if (permOverwrite) return true
-  }
-  return !!guild.roles.get(guild.id)?.permissions.json.useExternalEmojis
-}
+// An audit entry for the member this recent is this role or timeout change.
+const MAX_AGE_MS = 10000
 
-module.exports = {
-  name: 'guildMemberUpdate',
-  type: 'on',
-  handle: async (guild, member, oldMember) => {
-    if (!global.bot.guilds.get(guild.id)) { // don't try to log something when the bot isn't in the guild
+// A member changed. One update can mean several logs, each with its own setting: a nickname
+// (guildMemberNickUpdate), passing membership screening (guildMemberVerify), starting or stopping a
+// boost (guildMemberBoostUpdate), and roles or a timeout (guildMemberUpdate, with who did it from the
+// audit log). So this runs ungated and checks each setting itself.
+//
+// oldMember is what discord.js had cached. When it had nothing, oldMember is partial: nickname,
+// screening and boost changes are then not logged, and the audit log is checked for roles and timeouts.
+function createHandler ({ client, cacheGuild, send, findEntry = findAuditEntry, now = Date.now, logger }) {
+  return async (oldMember, member) => {
+    const { guild } = member
+    if (!client.guildSettingsCache[guild.id]) await cacheGuild(guild.id)
+    const settings = client.guildSettingsCache[guild.id]
+    if (!settings) return
+    const known = !oldMember.partial
+    const logs = name => logsEvent(settings, name)
+    const author = getAuthorField(member)
+
+    if (known && oldMember.nickname !== member.nickname && logs('guildMemberNickUpdate') && (!member.user.bot || settings.isLogBots())) {
+      const name = m => `${m.nickname ?? m.user.globalName ?? m.user.username}`
+      await send({
+        guildID: guild.id,
+        eventName: 'guildMemberNickUpdate',
+        embeds: [{
+          author,
+          description: `<@${member.id}> ${member.nickname ? `(now ${markdownEscape(member.nickname)})` : ''} was updated`,
+          fields: [
+            { name: 'New Name', value: markdownEscape(name(member)) },
+            { name: 'Old Name', value: markdownEscape(name(oldMember)) },
+            idField({ User: member.id })
+          ]
+        }]
+      })
+    }
+
+    if (known && oldMember.pending && !member.pending && guild.features.includes(GuildFeature.MemberVerificationGateEnabled) && logs('guildMemberVerify')) {
+      await send({
+        guildID: guild.id,
+        eventName: 'guildMemberVerify',
+        embeds: [{ author, description: `<@${member.id}> (${formatUser(member.user)}: \`${member.id}\`) has verified.`, color: 0x1ced9a }]
+      })
+    }
+
+    const boosted = Boolean(member.premiumSinceTimestamp)
+    if (known && Boolean(oldMember.premiumSinceTimestamp) !== boosted && logs('guildMemberBoostUpdate')) {
+      await send({
+        guildID: guild.id,
+        eventName: 'guildMemberBoostUpdate',
+        embeds: [{ author, description: `<@${member.id}> has ${boosted ? 'boosted' : 'stopped boosting'} the server.`, color: boosted ? 0x15cc12 : 0xeb4034 }]
+      })
+    }
+
+    if (!logs('guildMemberUpdate')) return
+    const rolesChanged = !known || !sameRoles(oldMember, member)
+    const timeoutChanged = !known || activeTimeout(oldMember, now()) !== activeTimeout(member, now())
+    if (!rolesChanged && !timeoutChanged) return
+
+    // Role and timeout changes are logged only with their audit entry (who did it), like upstream:
+    // without one, nothing is sent. When only one kind changed, only that type is fetched.
+    const isRoleEntry = e => e.action === AuditLogEvent.MemberRoleUpdate
+    const isTimeoutEntry = e => e.action === AuditLogEvent.MemberUpdate && Boolean(changeOf(e, 'communication_disabled_until'))
+    const both = rolesChanged && timeoutChanged
+    const entry = await findEntry(guild, {
+      type: both ? undefined : rolesChanged ? AuditLogEvent.MemberRoleUpdate : AuditLogEvent.MemberUpdate,
+      limit: both ? 50 : 25,
+      targetId: member.id,
+      maxAgeMs: MAX_AGE_MS,
+      since: now(),
+      matches: e => (rolesChanged && isRoleEntry(e)) || (timeoutChanged && isTimeoutEntry(e))
+    }, logger)
+    if (!entry) return
+    const perpetrator = entry.executor ?? null
+    const perpetratorId = perpetrator?.id ?? entry.executorId ?? 'Unknown'
+    const footer = perpetrator ? { footer: getEmbedFooter(perpetrator) } : {}
+
+    if (isRoleEntry(entry)) {
+      // Role changes made by bots (autoroles, reaction roles) only when the server logs bots.
+      if (perpetrator?.bot && !settings.isLogBots()) return
+      const { added, removed } = auditRoleChanges(entry, guild)
+      if (!added.length && !removed.length) return
+      const plus = canUseExternalEmojis(client, guild, settings) ? '<:greenplus:562826499929931776>' : '➕'
+      const lines = [...added.map(r => `${plus} **${markdownEscape(r.name)}**`), ...removed.map(r => `:x: **${markdownEscape(r.name)}**`)]
+      const firstRole = guild.roles.cache.get((added[0] ?? removed[0]).id)
+      await send({
+        guildID: guild.id,
+        eventName: 'guildMemberUpdate',
+        embeds: [{
+          author,
+          description: `${formatUser(member)} <@${member.id}> was updated`,
+          fields: [
+            { name: 'Changes', value: truncate(lines.join('\n'), 1000) },
+            idField({ User: member.id, Perpetrator: perpetratorId })
+          ],
+          ...footer,
+          color: firstRole?.color || undefined
+        }]
+      })
       return
     }
-    const guildMemberUpdate = {
+
+    const change = changeOf(entry, 'communication_disabled_until')
+    const until = Date.parse(change?.new ?? '') || null
+    const wasUntil = Date.parse(change?.old ?? '') || (known ? oldMember.communicationDisabledUntilTimestamp : null)
+    const fields = []
+    if (perpetrator) fields.push({ name: 'Timeout Creator', value: formatUser(perpetrator) })
+    if (entry.reason) fields.push({ name: 'Reason', value: reasonText(markdownEscape(entry.reason)) })
+    if (until) {
+      const s = Math.ceil(until / 1000)
+      fields.push({ name: 'Expiration', value: `<t:${s}> (<t:${s}:R>)` })
+    } else if (wasUntil) {
+      const s = Math.ceil(wasUntil / 1000)
+      fields.push({ name: 'Expiration', value: `Was until <t:${s}> (<t:${s}:R>)` })
+    }
+    fields.push(idField({ User: member.id, Perpetrator: perpetratorId }))
+    await send({
       guildID: guild.id,
       eventName: 'guildMemberUpdate',
       embeds: [{
-        author: {
-          name: `${member.username}#${member.discriminator}`,
-          icon_url: member.avatarURL
-        },
-        description: `${member.username}#${member.discriminator} ${member.mention} ${member.nick ? `(${member.nick})` : ''} was updated`,
-        fields: [{
-          name: 'Changes',
-          value: 'Unknown. Look at the footer to see who updated the affected user.'
-        }]
+        author,
+        description: `${formatUser(member)} (<@${member.id}>) ${until ? 'was timed out' : 'had their timeout removed'}`,
+        fields,
+        ...footer
       }]
-    }
-    if (!global.bot.guildSettingsCache[guild.id]) {
-      await cacheGuild(guild.id)
-    }
-    if (oldMember && member.nick !== oldMember.nick) { // if member is cached and nick is different
-      if (member.bot && !global.bot.guildSettingsCache[guild.id].isLogBots()) return
-      guildMemberUpdate.eventName = 'guildMemberNickUpdate'
-      guildMemberUpdate.embeds[0].description = `${member.mention} ${member.nick ? `(now ${member.nick})` : ''} was updated`
-      delete guildMemberUpdate.author
-      guildMemberUpdate.embeds[0].fields[0] = {
-        name: 'New Name',
-        value: `${member.nick ? member.nick : member.username}#${member.discriminator}`
-      }
-      guildMemberUpdate.embeds[0].fields.push({
-        name: 'Old Name',
-        value: `${oldMember.nick ? oldMember.nick : member.username}#${member.discriminator}`
-      })
-      guildMemberUpdate.embeds[0].fields.push({
-        name: 'ID',
-        value: `\`\`\`ini\nUser = ${member.id}\`\`\``
-      })
-      if (!guildMemberUpdate.embeds[0].fields[0].value) return
-      await send(guildMemberUpdate)
-    } else if (oldMember?.pending && !member.pending && guild.features.includes('MEMBER_VERIFICATION_GATE_ENABLED')) {
-      guildMemberUpdate.eventName = 'guildMemberVerify'
-      guildMemberUpdate.embeds[0].description = `${member.mention} (${member.username}#${member.discriminator}: \`${member.id}\`) has verified.`
-      guildMemberUpdate.embeds[0].author = {
-        name: `${member.username}#${member.discriminator}`,
-        icon_url: member.avatarURL
-      }
-      guildMemberUpdate.embeds[0].color = 0x1ced9a
-      delete guildMemberUpdate.embeds[0].fields
-      await send(guildMemberUpdate)
-    } else if (oldMember && oldMember.roles && oldMember.premiumSince != member.premiumSince) {
-      const boostRole = guild.roles.find(r => r?.tags?.premium_subscriber === true)
-      if (!boostRole) return
-      const embedCopy = guildMemberUpdate
-      const oldMemberHasBoostRole = oldMember.roles.includes(boostRole.id)
-      const newMemberHasBoostRole = member.roles.includes(boostRole.id)
-      if (oldMemberHasBoostRole === newMemberHasBoostRole) return // something bugged and this was called when there wasn't really a boost update... although this doesn't log subsequent boosts by a current booster.
-      embedCopy.eventName = 'guildMemberBoostUpdate'
-      embedCopy.embeds[0].description = `${member.mention} has ${newMemberHasBoostRole ? 'boosted' : 'stopped boosting'} the server.`
-      embedCopy.embeds[0].author = {
-        name: `${member.username}#${member.discriminator}`,
-        icon_url: member.avatarURL
-      }
-      embedCopy.embeds[0].color = member.premiumSince ? 0x15cc12 : 0xeb4034
-      delete embedCopy.embeds[0].fields
-      await send(embedCopy)
-    }
-    // if member cached and roles not different, stop here.
-    if ((oldMember && arrayCompare(member.roles, oldMember.roles) && (member.communicationDisabledUntil === oldMember.communicationDisabledUntil))) return // if roles are the same stop fetching audit logs
-    const logs = await guild.getAuditLog({ limit: 5 })
-    if (!logs.entries[0]) return
-    const possibleRoleLog = logs.entries.find(e => e.targetID === member.id && e.actionType === 25 && Date.now() - ((e.id / 4194304) + 1420070400000) < 3000)
-    const possibleTimeoutLog = logs.entries.find(e => e.targetID === member.id && e.actionType === 24 && (e.before.communication_disabled_until || e.after.communication_disabled_until) && Date.now() - ((e.id / 4194304) + 1420070400000) < 3000)
-    if (possibleRoleLog) {
-      possibleRoleLog.guild = []
-      const user = possibleRoleLog.user
-      if (user == null) return
-      if (user.bot && !global.bot.guildSettingsCache[guild.id].isLogBots()) return
-      const added = []
-      const removed = []
-      let roleColor
-      if (possibleRoleLog.after.$add) {
-        if (possibleRoleLog.after.$add.length !== 0) possibleRoleLog.after.$add.forEach(r => added.push(r))
-      }
-      if (possibleRoleLog.after.$remove) {
-        if (possibleRoleLog.after.$remove.length !== 0) possibleRoleLog.after.$remove.forEach(r => removed.push(r))
-      }
-      if (added.length !== 0) {
-        roleColor = guild.roles.find(r => r.id === added[0].id).color
-      }
-      if (removed.length !== 0) {
-        roleColor = guild.roles.find(r => r.id === removed[0].id).color
-      }
-      // Add a + or - emoji when roles are manipulated for a user, stringify it, and assign a field value to it.
-      guildMemberUpdate.embeds[0].fields = [{
-        name: 'Changes',
-        value: `${added.map(role => `${canUseExternal(guild) ? '<:greenplus:562826499929931776>' : '➕'} **${role.name}**`).join('\n')}${removed.map((role, i) => `${i === 0 && added.length !== 0 ? '\n' : ''}\n:x: **${role.name}**`).join('\n')}`
-      }]
-      if (guildMemberUpdate.embeds[0].fields[0].value.length > 1000) {
-        guildMemberUpdate.embeds[0].fields[0].value = guildMemberUpdate.embeds[0].fields[0].value.substring(0, 1020) + '...'
-      }
-      guildMemberUpdate.embeds[0].color = roleColor
-      guildMemberUpdate.embeds[0].footer = {
-        text: `${user.username}#${user.discriminator}`,
-        icon_url: user.avatarURL
-      }
-      guildMemberUpdate.embeds[0].fields.push({
-        name: 'ID',
-        value: `\`\`\`ini\nUser = ${member.id}\nPerpetrator = ${user.id}\`\`\``
-      })
-      if (!guildMemberUpdate.embeds[0].fields[0].value) return
-      await send(guildMemberUpdate)
-    } else if (possibleTimeoutLog) {
-      guildMemberUpdate.embeds[0].description = `${member.username}#${member.discriminator} (${member.mention}) ${member.communicationDisabledUntil ? 'was timed out' : 'had their timeout removed'}`
-      guildMemberUpdate.embeds[0].author = {
-        name: `${member.username}#${member.discriminator}`,
-        icon_url: member.avatarURL
-      }
-      guildMemberUpdate.embeds[0].footer = {
-        text: `${possibleTimeoutLog.user.username}#${possibleTimeoutLog.user.discriminator}`,
-        icon_url: possibleTimeoutLog.user.avatarURL
-      }
-      guildMemberUpdate.embeds[0].fields = []
-      guildMemberUpdate.embeds[0].fields.push({
-        name: 'Timeout Creator',
-        value: `${possibleTimeoutLog.user.username}#${possibleTimeoutLog.user.discriminator}`
-      })
-      if (possibleTimeoutLog.reason) {
-        guildMemberUpdate.embeds[0].fields.push({
-          name: 'Reason',
-          value: markdownEscape(possibleTimeoutLog.reason)
-        })
-      }
-      if (member.communicationDisabledUntil) {
-        guildMemberUpdate.embeds[0].fields.push({
-          name: 'Expiration',
-          value: `<t:${Math.ceil(member.communicationDisabledUntil / 1000)}> (<t:${Math.ceil(member.communicationDisabledUntil / 1000)}:R>)`
-        })
-      } else {
-        guildMemberUpdate.embeds[0].fields.push({
-          name: 'Expiration',
-          value: `Was until <t:${Math.ceil(Date.parse(possibleTimeoutLog.before.communication_disabled_until) / 1000)}> (<t:${Math.ceil(Date.parse(possibleTimeoutLog.before.communication_disabled_until) / 1000)}:R>)`
-        })
-      }
-      guildMemberUpdate.embeds[0].fields.push({
-        name: 'ID',
-        value: `\`\`\`ini\nUser = ${member.id}\nPerpetrator = ${possibleTimeoutLog.user.id}\`\`\``
-      })
-      await send(guildMemberUpdate)
-    }
+    })
+  }
+}
+
+// The end of the member's timeout in ms, or null when it is not timed out at `at`. A timeout that
+// has run out stays set on the member until it changes, so it counts as none.
+function activeTimeout (member, at) {
+  const until = member.communicationDisabledUntilTimestamp ?? null
+  return until && until > at ? until : null
+}
+
+function sameRoles (a, b) {
+  const x = a.roles.cache
+  const y = b.roles.cache
+  return x.size === y.size && x.every((_, id) => y.has(id))
+}
+
+// The audit entry lists roles as { id, name }; the current name is shown when the role still exists.
+function auditRoleChanges (entry, guild) {
+  const named = r => ({ id: r.id, name: guild.roles.cache.get(r.id)?.name ?? r.name ?? r.id })
+  return {
+    added: (changeOf(entry, '$add')?.new ?? []).map(named),
+    removed: (changeOf(entry, '$remove')?.new ?? []).map(named)
+  }
+}
+
+// Webhook messages may show emojis from other servers when @everyone may use them in the log channel.
+function canUseExternalEmojis (client, guild, settings) {
+  const channel = client.channels.cache.get(settings.getEventByName('guildMemberUpdate'))
+  return Boolean(channel?.permissionsFor?.(guild.roles.everyone)?.has(PermissionFlagsBits.UseExternalEmojis))
+}
+
+let handler = null
+module.exports = {
+  on: Events.GuildMemberUpdate,
+  createHandler,
+  handle: (...args) => {
+    handler ??= createHandler({
+      client: global.bot,
+      cacheGuild: require('../utils/cacheGuild'),
+      send: require('../modules/webhooksender'),
+      logger: global.logger
+    })
+    return handler(...args)
   }
 }
