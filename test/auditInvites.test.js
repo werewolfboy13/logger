@@ -165,6 +165,8 @@ test('findUsedInvite: an invite gone at its last use counts only when Discord ju
   // two spent invites just deleted: unsure
   const two = [{ code: 'x', uses: '0/1' }, { code: 'y', uses: '1/2' }]
   assert.deepEqual(findUsedInvite([], two, new Set(['x', 'y'])), { invite: null, unsure: true })
+  // one went up and one was spent: two joins, unsure
+  assert.deepEqual(findUsedInvite([{ code: 'a', uses: '2' }, { code: 'big', uses: '3/10' }], cached, new Set(['once'])), { invite: null, unsure: true })
 })
 
 test('recent deletes are kept RECENT_DELETE_MS, per server', () => {
@@ -181,8 +183,9 @@ test('recent deletes are kept RECENT_DELETE_MS, per server', () => {
 
 test('changes to one server\'s invite cache run one at a time', async () => {
   const redis = fakeRedis()
-  // reads and writes take a turn of the event loop, so unqueued changes would interleave
-  const slow = { ...redis, get: async k => { await new Promise(resolve => setImmediate(resolve)); return redis.get(k) } }
+  // a read returns what was there, a turn of the event loop later: unqueued changes would all read
+  // the same list and the last write would drop the others
+  const slow = { ...redis, get: async k => { const v = await redis.get(k); await new Promise(resolve => setImmediate(resolve)); return v } }
   const cache = createInviteCache({ redis: slow, aes })
   await cache.cacheInvitesWhole('g1', [djsInvite('keep', 0), djsInvite('d1', 0), djsInvite('d2', 0)])
   await Promise.all([
@@ -193,6 +196,17 @@ test('changes to one server\'s invite cache run one at a time', async () => {
     cache.insertInvite('g1', djsInvite('i3', 0))
   ])
   assert.deepEqual((await cache.getCachedInvites('g1')).map(i => i.code).sort(), ['i1', 'i2', 'i3', 'keep'])
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(cache.queued(), 0, 'the queue empties out')
+})
+
+test('deleting a server\'s invites waits for queued changes, so none writes them back', async () => {
+  const redis = fakeRedis()
+  const slow = { ...redis, get: async k => { const v = await redis.get(k); await new Promise(resolve => setImmediate(resolve)); return v } }
+  const cache = createInviteCache({ redis: slow, aes })
+  await cache.cacheInvitesWhole('g1', [djsInvite('a', 0)])
+  await Promise.all([cache.insertInvite('g1', djsInvite('b', 0)), cache.deleteInvites('g1')])
+  assert.equal(redis.data.has('linvites-g1'), false)
 })
 
 test('a failed change does not block the next one', async () => {
@@ -203,4 +217,6 @@ test('a failed change does not block the next one', async () => {
   await assert.rejects(cache.insertInvite('g1', djsInvite('a', 0)), /redis down/)
   await cache.insertInvite('g1', djsInvite('b', 0))
   assert.deepEqual((await cache.getCachedInvites('g1')).map(i => i.code), ['b'])
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(cache.queued(), 0)
 })

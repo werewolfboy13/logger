@@ -73,7 +73,11 @@ function createHandler ({ client, cacheGuild, send, findEntry = findAuditEntry, 
     const isTimeoutEntry = e => {
       const change = e.action === AuditLogEvent.MemberUpdate && changeOf(e, 'communication_disabled_until')
       if (!change) return false
-      return !known || (Date.parse(change.new ?? '') || null) === (member.communicationDisabledUntilTimestamp ?? null)
+      if (!known) return true
+      const logged = Date.parse(change.new ?? '') || null
+      const current = member.communicationDisabledUntilTimestamp ?? null
+      // Within a second: the audit log and the gateway may write the time with different precision.
+      return logged === null || current === null ? logged === current : Math.abs(logged - current) <= 1000
     }
     const both = rolesChanged && timeoutChanged
     const entry = await findEntry(guild, {

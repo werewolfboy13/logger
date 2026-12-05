@@ -97,18 +97,18 @@ test('a ban is logged with who banned and why', async () => {
   assert.equal(fieldsOf(pkg).Reason, 'spam')
   assert.match(fieldsOf(pkg).ID, /User = u1\nPerpetrator = mod/)
   assert.equal(pkg.embeds[0].footer.text, 'namemod')
-  assert.deepEqual(find.calls[0], { type: AuditLogEvent.MemberBanAdd, targetId: 'u1', maxAgeMs: 15000, since: 9000 })
+  assert.deepEqual(find.calls[0], { type: AuditLogEvent.MemberBanAdd, targetId: 'u1', maxAgeMs: 3000, since: 9000 })
 })
 
 test('a ban without an audit entry looks, waits, looks again, then is logged with an unknown perpetrator', async () => {
   const send = recorder()
   const steps = []
   let t = 9000
-  const find = async (guild, opts) => { steps.push(['look', opts.since]); return null }
+  const find = async (guild, opts) => { steps.push(['look', opts.since, opts.maxAgeMs]); return null }
   const handle = load('guildBanAdd').createHandler({ send, findEntry: find, wait: async ms => { steps.push(['wait', ms]); t += ms }, now: () => t++ })
   await handle({ guild: guildWith(), user: user('u1'), reason: null })
-  // the window starts at the event for both looks, though the clock moved on
-  assert.deepEqual(steps, [['look', 9000], ['wait', load('guildBanAdd').RETRY_MS], ['look', 9000]])
+  // the window starts at the event for both looks, though the clock moved on; tight on the first
+  assert.deepEqual(steps, [['look', 9000, 3000], ['wait', load('guildBanAdd').RETRY_MS], ['look', 9000, 15000]])
   assert.match(fieldsOf(send.sent[0]).ID, /Perpetrator = Unknown/)
   assert.equal(fieldsOf(send.sent[0]).Reason, 'None provided')
   assert.equal(send.sent[0].embeds[0].footer, undefined, 'the sender adds the bot footer')
@@ -201,8 +201,17 @@ test('a join when several invites went up shows no invite, not a guess', async (
   const inviteCache = realInviteCache(steps)
   await inviteCache.cacheInvitesWhole('g1', [{ code: 'a', uses: 1, channelId: 'c1' }, { code: 'b', uses: 1, channelId: 'c1' }])
   const send = recorder()
-  await load('guildMemberAdd').createHandler({ inviteCache, send, logger: fakeLogger() })(memberOf(guildFetching(steps, [{ code: 'a', uses: 2, channelId: 'c1' }, { code: 'b', uses: 2, channelId: 'c1' }], { vanity: 'cool' }), user('u1', { bot: true })))
+  await load('guildMemberAdd').createHandler({ inviteCache, send, logger: fakeLogger() })(memberOf(guildFetching(steps, [{ code: 'a', uses: 2, channelId: 'c1' }, { code: 'b', uses: 2, channelId: 'c1' }], { vanity: 'cool' }), user('u1')))
   assert.equal(fieldsOf(send.sent[0])['Invite Used'], undefined)
+})
+
+test('a bot join is OAuth, without matching or refreshing the invites', async () => {
+  const steps = []
+  const inviteCache = realInviteCache(steps)
+  const send = recorder()
+  await load('guildMemberAdd').createHandler({ inviteCache, send, logger: fakeLogger() })(memberOf(guildFetching(steps, [{ code: 'a', uses: 2, channelId: 'c1' }]), user('b1', { bot: true })))
+  assert.equal(fieldsOf(send.sent[0])['Invite Used'], 'OAuth flow')
+  assert.deepEqual(steps, [])
 })
 
 test('a join without Manage Server, or when the invites cannot be read, is still logged', async () => {
@@ -476,6 +485,24 @@ test('an audit entry for another role change moments ago is not shown as this on
   assert.equal(send.sent.length, 0)
 })
 
+test('a role entry must cover exactly the roles added and removed', async () => {
+  const guild = guildWith({ roles: [role('r1', 'A'), role('r2', 'B'), role('r3', 'C')] })
+  const u = user('u1')
+  const r = id => guild.roles.cache.get(id)
+  const roleEntry = changes => ({ action: AuditLogEvent.MemberRoleUpdate, changes })
+  // added r1 and removed r2
+  const swap = updateHandler({ find: entries(null) })
+  await swap.handle(memberOf(guild, u, { roles: [r('r2')] }), memberOf(guild, u, { roles: [r('r1')] }))
+  const matchesSwap = swap.find.calls[0].matches
+  assert.equal(matchesSwap(roleEntry([{ key: '$add', new: [{ id: 'r1' }] }])), false, 'the removal is missing')
+  assert.equal(matchesSwap(roleEntry([{ key: '$add', new: [{ id: 'r1' }] }, { key: '$remove', new: [{ id: 'r2' }] }])), true)
+  // added r1 and r3
+  const two = updateHandler({ find: entries(null) })
+  await two.handle(memberOf(guild, u), memberOf(guild, u, { roles: [r('r1'), r('r3')] }))
+  assert.equal(two.find.calls[0].matches(roleEntry([{ key: '$add', new: [{ id: 'r1' }] }])), false, 'only part of the change')
+  assert.equal(two.find.calls[0].matches(roleEntry([{ key: '$add', new: [{ id: 'r3' }, { id: 'r1' }] }])), true)
+})
+
 test('a timeout entry must match the timeout the member has now', async () => {
   const guild = guildWith()
   const u = user('u1')
@@ -485,6 +512,15 @@ test('a timeout entry must match the timeout the member has now', async () => {
   const removed = { action: AuditLogEvent.MemberUpdate, changes: [{ key: 'communication_disabled_until', old: new Date(90000000).toISOString() }] }
   assert.equal(find.calls[0].matches(set), false, 'the member is no longer timed out')
   assert.equal(find.calls[0].matches(removed), true)
+
+  // set: the logged time may differ from the member's by up to a second
+  const setting = updateHandler({ find: entries(null) })
+  await setting.handle(memberOf(guild, u), memberOf(guild, u, { communicationDisabledUntilTimestamp: 90000000 }))
+  const at = ms => ({ action: AuditLogEvent.MemberUpdate, changes: [{ key: 'communication_disabled_until', new: new Date(ms).toISOString() }] })
+  assert.equal(setting.find.calls[0].matches(at(90000000 - 1000)), true)
+  assert.equal(setting.find.calls[0].matches(at(90001000)), true)
+  assert.equal(setting.find.calls[0].matches(at(90000000 - 1001)), false, 'another timeout')
+  assert.equal(setting.find.calls[0].matches(removed), false, 'a removal is not this timeout')
 })
 
 test('roles and timeouts are not looked up when the log channel does not let the bot post', async () => {

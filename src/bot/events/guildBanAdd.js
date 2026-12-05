@@ -6,8 +6,10 @@ const { formatUser } = require('../utils/formatUser')
 // Discord sometimes writes the ban's audit-log entry a moment after sending the event: when the first
 // look finds nothing, the bot looks once more after this long.
 const RETRY_MS = 4000
-// A ban entry for the user at most this old (from the event) is this ban; an older one is a past ban
-// (say a softban moments ago) and is not shown as this one.
+// How old (from the event) a ban entry for the user may be to count as this ban: tight on the first
+// look, so a softban moments before is not taken for it; wider on the second, for an entry Discord
+// wrote late (by then the newest entry, listed first, is this ban).
+const FIRST_LOOK_MAX_AGE_MS = 3000
 const MAX_AGE_MS = 15000
 
 // A ban, with who banned and why from the audit log. Without an entry the ban is still logged, with
@@ -16,11 +18,11 @@ function createHandler ({ send, findEntry = findAuditEntry, wait = ms => new Pro
   return async ban => {
     const { guild, user } = ban
     const since = now()
-    const look = () => findEntry(guild, { type: AuditLogEvent.MemberBanAdd, targetId: user.id, maxAgeMs: MAX_AGE_MS, since }, logger)
-    let entry = await look()
+    const look = maxAgeMs => findEntry(guild, { type: AuditLogEvent.MemberBanAdd, targetId: user.id, maxAgeMs, since }, logger)
+    let entry = await look(FIRST_LOOK_MAX_AGE_MS)
     if (!entry) {
       await wait(RETRY_MS)
-      entry = await look()
+      entry = await look(MAX_AGE_MS)
     }
     const perpetrator = entry?.executor ?? null
     await send({

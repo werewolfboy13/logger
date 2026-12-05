@@ -34,6 +34,9 @@ function createHandler ({ inviteCache, send, logger, now = Date.now }) {
 // still in it, however slow the fetch.
 async function inviteUsed (member, inviteCache, logger) {
   const { guild } = member
+  // Bots are added through OAuth, never an invite: no matching, and the cache is left for the members
+  // joining at the same time.
+  if (member.user.bot) return 'OAuth flow'
   if (!guild.members.me?.permissions.has(PermissionFlagsBits.ManageGuild)) return null
   let result
   try {
@@ -47,7 +50,6 @@ async function inviteUsed (member, inviteCache, logger) {
   }
   if (result.invite) return `${result.invite.code} with ${result.invite.uses} uses`
   if (result.unsure) return null
-  if (member.user.bot) return 'OAuth flow'
   if (guild.vanityURLCode) return 'Server vanity'
   return null
 }

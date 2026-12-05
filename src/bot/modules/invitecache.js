@@ -92,11 +92,13 @@ function createInviteCache ({ redis, aes, now = Date.now }) {
     })
   }
 
-  async function deleteInvites (guildId) {
-    await redis.del(key(guildId))
+  // Queued too, so a change already waiting cannot write the cache back after it is deleted.
+  function deleteInvites (guildId) {
+    return serial(guildId, () => redis.del(key(guildId)))
   }
 
-  return { formatInvite, getCachedInvites, cacheInvitesWhole, insertInvite, deleteInvite, deleteInvites, noteDeleted, recentlyDeleted }
+  // queued(): servers with changes queued or running (tests).
+  return { formatInvite, getCachedInvites, cacheInvitesWhole, insertInvite, deleteInvite, deleteInvites, noteDeleted, recentlyDeleted, queued: () => queues.size }
 }
 
 // "3/10" → { uses: 3, max: 10 }; "3" → { uses: 3, max: 0 } (no maximum).
@@ -113,18 +115,15 @@ function parseUses (uses) {
 function findUsedInvite (current, cached, deletedCodes = new Set()) {
   const before = new Map(cached.map(i => [i.code, parseUses(i.uses).uses]))
   const increased = current.filter(i => before.has(i.code) && parseUses(i.uses).uses > before.get(i.code))
-  if (increased.length === 1) return { invite: increased[0], unsure: false }
-  if (increased.length > 1) return { invite: null, unsure: true }
   const now = new Set(current.map(i => i.code))
-  const usedUp = cached.filter(i => {
+  const spent = cached.filter(i => {
     if (now.has(i.code) || !deletedCodes.has(i.code)) return false
     const { uses, max } = parseUses(i.uses)
     return max > 0 && uses + 1 === max
-  })
-  if (usedUp.length > 1) return { invite: null, unsure: true }
-  if (!usedUp.length) return { invite: null, unsure: false }
-  const { max } = parseUses(usedUp[0].uses)
-  return { invite: { ...usedUp[0], uses: `${max}/${max}` }, unsure: false }
+  }).map(i => ({ ...i, uses: `${parseUses(i.uses).max}/${parseUses(i.uses).max}` }))
+  const candidates = [...increased, ...spent]
+  if (candidates.length > 1) return { invite: null, unsure: true }
+  return { invite: candidates[0] ?? null, unsure: false }
 }
 
 let botCache = null
