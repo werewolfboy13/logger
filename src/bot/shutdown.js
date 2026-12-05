@@ -84,9 +84,9 @@ function shutdownSteps ({ stopTimers, client, batcher, messageStore, pgPool, red
           await batcher.flush()
         } catch {}
         await batcher.flush()
-        if (settleEdits) await settleEdits()
       }
     },
+    { name: 'finish storing edits', run: () => settleEdits && settleEdits() },
     { name: 'close Postgres', run: () => new Promise(resolve => pgPool.end(resolve)) },
     // quit() waits for queued commands, which never finish while Redis is down.
     { name: 'close Redis', run: async () => { redis.status === 'ready' ? await redis.quit() : redis.disconnect() } }

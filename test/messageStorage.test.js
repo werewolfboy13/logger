@@ -20,9 +20,7 @@ stub('db/clients/postgres.js', { query: async (sql, args) => { queries.push([sql
 stub('db/messageBatcher.js', {
   addItem: async row => batchRows.push(row),
   updateMessage: (id, content) => { batchUpdates.push([id, content]); return id === 'buffered' ? 'buffered' : id.startsWith('writing') ? 'writing' : null },
-  settled: id => { queries.push(['settled', id]); return writeDone },
-  isBuffered: id => id === 'writing-failed',
-  isForgotten: id => id === 'writing-deleted'
+  settled: id => { queries.push(['settled', id]); return writeDone.then(() => id === 'writing-failed' ? 'buffered' : id === 'writing-deleted' ? 'forgotten' : 'saved') }
 })
 let finishWrite
 let writeDone = Promise.resolve()
@@ -94,9 +92,12 @@ test('UPDATEs of one message run in the order of the edits, and settled() waits 
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(settled, false)
   releaseFirst()
-  await Promise.all([a, b, settling])
-  assert.deepEqual(order, ['three', 'one', 'two'])
-  stub('db/clients/postgres.js', { query: async (sql, args) => { queries.push([sql, args]); return { rows: [] } } })
+  try {
+    await Promise.all([a, b, settling])
+    assert.deepEqual(order, ['three', 'one', 'two'])
+  } finally {
+    stub('db/clients/postgres.js', { query: async (sql, args) => { queries.push([sql, args]); return { rows: [] } } })
+  }
 })
 
 test('after the write: no UPDATE if it failed (the row is back in the buffer) or the message was deleted', async () => {

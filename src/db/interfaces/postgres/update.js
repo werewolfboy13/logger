@@ -139,8 +139,7 @@ async function updateMessageByID (id, content) {
   if (where === 'buffered') return
   return inOrder(id, async () => {
     if (where === 'writing') {
-      await batcher.settled(id)
-      if (batcher.isBuffered(id) || batcher.isForgotten(id)) return
+      if (await batcher.settled(id) !== 'saved') return
     }
     return await pool.query('UPDATE messages SET content=$1 WHERE id=$2', [aes.encrypt(stored), id])
   })

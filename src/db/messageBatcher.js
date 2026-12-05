@@ -172,14 +172,19 @@ function createBatcher ({
   }
 
   // Resolves once the writes running now have finished (saved, or put back in the buffer). With an id,
-  // only the writes holding that message are waited for.
+  // waits only for the writes holding that message, and resolves to where it is then: 'saved' (in
+  // Postgres), 'buffered' (back in the buffer after a failed write) or 'forgotten' (deleted). That is
+  // decided in the same step that saw no write holding it, so a flush cannot move it in between.
   function settled (messageID) {
     const holding = () => [...inFlight.entries()]
       .filter(([, rows]) => messageID === undefined || rows.some(m => m[0] === messageID))
       .map(([write]) => write)
     if (messageID === undefined) return Promise.allSettled(holding())
     // A failed write's rows can go straight into a new write (a flush): wait for that one too.
-    return (async () => { for (let w = holding(); w.length; w = holding()) await Promise.allSettled(w) })()
+    return (async () => {
+      for (let w = holding(); w.length; w = holding()) await Promise.allSettled(w)
+      return isForgotten(messageID) ? 'forgotten' : isBuffered(messageID) ? 'buffered' : 'saved'
+    })()
   }
 
   // Whether a message is in the buffer (not in a running write).

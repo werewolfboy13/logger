@@ -160,6 +160,14 @@ test('edits still being stored are waited for after the save, before Postgres cl
   assert.deepEqual(calls, ['timers', 'discord', 'flush', 'flush', 'edits', 'postgres', 'redis.quit'])
 })
 
+test('edits still being stored are waited for even when the save fails', async () => {
+  const { calls, parts } = botParts()
+  parts.batcher.flush = async () => { calls.push('flush'); throw new Error('db down') }
+  parts.settleEdits = async () => calls.push('edits')
+  for (const step of shutdownSteps(parts)) { try { await step.run() } catch {} } // each step runs, as in createShutdown
+  assert.deepEqual(calls, ['timers', 'discord', 'flush', 'flush', 'edits', 'postgres', 'redis.quit'])
+})
+
 test('a save that fails twice fails the step, so the bot exits with code 1', async () => {
   const { parts } = botParts()
   parts.batcher.flush = async () => { throw new Error('db down') }
