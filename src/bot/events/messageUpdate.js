@@ -1,7 +1,7 @@
 const { Events } = require('discord.js')
 const { formatUser, avatarOf } = require('../utils/formatUser')
 const { storedContent, fieldChunks, truncate } = require('../utils/messageText')
-const { isIgnoredChannel } = require('../utils/logSettings')
+const { isIgnoredChannel, logsEvent } = require('../utils/logSettings')
 
 // An edited message: logged with the text before (from storage) and now, and the stored text updated.
 // Only text changes count: Discord also sends an update when a link preview loads.
@@ -16,6 +16,8 @@ function createHandler ({ client, cacheGuild, findStored, updateStored, send }) 
     if (!settings) return
     if (isIgnoredChannel(settings, newMessage.channelId, newMessage.channel)) return
     if (newMessage.author.bot && !settings.isLogBots()) return
+    // Not logged here: the stored text is still updated, so a delete log shows the latest text.
+    if (!logsEvent(settings, 'messageUpdate')) return updateStored(newMessage.id, newMessage.content)
 
     const before = await findStored(newMessage.id)
     if (!before) return

@@ -59,9 +59,11 @@ function createBatcher ({
       let failure
       try {
         poolClient = await pool.getPostgresClient()
-        await poolClient.query(format('INSERT INTO messages (id, author_id, content, attachment_b64, ts) VALUES %L ON CONFLICT DO NOTHING', toSubmit))
+        // Messages deleted while this write waited for a connection are left out.
+        const rows = toSubmit.filter(row => !isForgotten(row[0]))
+        if (rows.length) await poolClient.query(format('INSERT INTO messages (id, author_id, content, attachment_b64, ts) VALUES %L ON CONFLICT DO NOTHING', rows))
         pausedUntil = 0
-        return toSubmit.length
+        return rows.length
       } catch (e) {
         failure = e
         putBack(toSubmit)
@@ -163,7 +165,7 @@ function createBatcher ({
     return Promise.allSettled([...inFlight.keys()])
   }
 
-  return { addItem, submitBatch, flush, getMessage, updateMessage, forget, settled, size: () => batch.length, batchSize }
+  return { addItem, submitBatch, flush, getMessage, updateMessage, forget, settled, size: () => batch.length, forgottenCount: () => forgotten.size, batchSize }
 }
 
 module.exports = createBatcher({

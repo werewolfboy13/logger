@@ -8,7 +8,7 @@ const load = name => require(`../src/bot/events/${name}.js`)
 
 // Objects shaped like discord.js structures.
 const user = (id, extra = {}) => ({ id, username: id.replace(/^u/, 'user'), tag: id.replace(/^u/, 'user'), bot: false, displayAvatarURL: () => `https://cdn/${id}.png`, ...extra })
-const settingsWith = ({ ignored = [], logBots = false, logs = { messageDelete: 'log1', messageDeleteBulk: 'log1' }, disabled = [] } = {}) => ({
+const settingsWith = ({ ignored = [], logBots = false, logs = { messageDelete: 'log1', messageUpdate: 'log1', messageDeleteBulk: 'log1' }, disabled = [] } = {}) => ({
   isChannelIgnored: id => ignored.includes(id),
   isLogBots: () => logBots,
   getEventByName: name => logs[name],
@@ -286,6 +286,26 @@ test('bots\' edits are logged only when the server logs bots (and only real edit
   assert.equal(on.sent.length, 1)
   await on.handle({}, edited({ author: user('b1', { bot: true }), content: 'old' }))
   assert.equal(on.sent.length, 1)
+})
+
+test('where edits are not logged, the stored text is still updated, without reading it or building a log', async () => {
+  for (const settings of [settingsWith({ logs: {} }), settingsWith({ disabled: ['messageUpdate'] })]) {
+    const reads = []
+    const client = clientWith({ settings })
+    const sent = []
+    const updated = []
+    const handle = load('messageUpdate').createHandler({
+      client,
+      cacheGuild: async () => {},
+      findStored: async id => { reads.push(id); return { id, content: 'old' } },
+      updateStored: async (id, content) => updated.push([id, content]),
+      send: async pkg => sent.push(pkg)
+    })
+    await handle({}, edited())
+    assert.deepEqual(reads, [])
+    assert.deepEqual(sent, [])
+    assert.deepEqual(updated, [['m1', 'new']])
+  }
 })
 
 test('edits in ignored channels, or threads of one, are neither logged nor stored', async () => {

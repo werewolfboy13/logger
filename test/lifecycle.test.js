@@ -64,6 +64,25 @@ test('failed message deletes are retried on the same timer', async () => {
   assert.ok(retries >= 2)
 })
 
+test('SIGTERM finishes message deletes through the store, before Postgres closes', async () => {
+  const proc = new EventEmitter()
+  proc.exit = () => {}
+  const calls = []
+  setupLifecycle({
+    client: { destroy: async () => {}, ws: { shards: new Map() } },
+    batcher: { flush: async () => {} },
+    messageStore: { retryDeletes: async () => {}, close: async () => calls.push('deletes'), pendingDeletes: () => 0 },
+    pgPool: { end: cb => { calls.push('postgres'); cb() } },
+    redis: { status: 'ready', quit: async () => {}, disconnect: () => {} },
+    logger: fakeLogger(),
+    proc,
+    heartbeatOptions: { autoStart: false, now: () => 0, maxDisconnectedMs: 100, writeFile: () => {} }
+  })
+  proc.emit('SIGTERM')
+  await settle()
+  assert.deepEqual(calls, ['deletes', 'postgres'])
+})
+
 test('a dead Discord connection shuts the bot down with exit code 1', async () => {
   const { life, exits, advance } = setup()
   advance(101)

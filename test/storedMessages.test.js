@@ -199,17 +199,29 @@ test('the bot\'s store is wired to the real read and delete functions', () => {
   const restore = [
     stub('db/interfaces/postgres/read.js', { getMessageById: async id => calls.push(['one', id]), getMessagesByIds: async ids => { calls.push(['many', ids]); return [] } }),
     stub('db/interfaces/postgres/delete.js', { deleteMessages: async ids => calls.push(['delete', ids]), deleteMessage: async () => calls.push(['wrong']) }),
-    stub('db/messageBatcher.js', { getMessage: () => undefined, forget () {}, settled: async () => {} })
+    stub('db/messageBatcher.js', { getMessage: () => undefined, forget: ids => calls.push(['forget', ids]), settled: async () => {} })
   ]
   const file = require.resolve('../src/bot/utils/storedMessages')
   delete require.cache[file]
   try {
     const store = require(file).botMessageStore()
     return Promise.all([store.find('x'), store.take(['y'])]).then(() => {
-      assert.deepEqual(calls, [['one', 'x'], ['many', ['y']], ['delete', ['y']]])
+      assert.deepEqual(calls, [['one', 'x'], ['forget', ['y']], ['many', ['y']], ['delete', ['y']]])
     })
   } finally {
     restore.forEach(r => r())
     delete require.cache[file]
   }
+})
+
+test('a buffered row that does not decrypt is still forgotten and deleted', async () => {
+  const batcher = createBatcher({ pool: { getPostgresClient: async () => ({ query: async () => {}, release () {} }) }, aes: { encrypt: s => s, decrypt: () => { throw new Error('bad ciphertext') } }, size: '100' })
+  const deleted = []
+  const store = createMessageStore({ batcher, getMessageById: async () => null, getMessagesByIds: async () => [], deleteMessages: async ids => deleted.push(ids), logger: { warn () {} } })
+  await batcher.addItem(['1', 'a', 'x', '', new Date(0).toISOString()])
+  let taking
+  assert.doesNotThrow(() => { taking = store.take(['1']) })
+  assert.deepEqual(await taking, [])
+  assert.equal(batcher.size(), 0)
+  assert.deepEqual(deleted, [['1']])
 })

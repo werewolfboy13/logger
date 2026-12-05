@@ -136,17 +136,21 @@ test('waiting logs are sent after the disconnect and before the save, within a l
 
 test('deleted messages still being removed finish before Postgres closes, within a limit', async () => {
   const { calls, parts } = botParts()
-  parts.messageStore = { close: async () => calls.push('deletes') }
+  parts.messageStore = { close: async () => calls.push('deletes'), pendingDeletes: () => 0 }
   for (const step of shutdownSteps(parts)) await step.run()
-  assert.deepEqual(calls, ['timers', 'discord', 'flush', 'flush', 'deletes', 'postgres', 'redis.quit'])
+  assert.deepEqual(calls, ['timers', 'discord', 'deletes', 'flush', 'flush', 'postgres', 'redis.quit'])
 
+  // Stuck, or DELETEs still failing: the step fails (logged, exit code 1), and shutdown goes on.
   const stuck = botParts()
-  stuck.parts.messageStore = { close: () => new Promise(() => {}) }
-  const run = (async () => { for (const step of shutdownSteps({ ...stuck.parts, deletesMs: 20 })) await step.run() })()
+  stuck.parts.messageStore = { close: () => new Promise(() => {}), pendingDeletes: () => 0 }
+  const step = shutdownSteps({ ...stuck.parts, deletesMs: 20 }).find(s => s.name === 'finish message deletes')
   let timer
   const deadline = new Promise((resolve, reject) => { timer = setTimeout(() => reject(new Error('stuck finishing deletes')), 1000) })
-  await Promise.race([run, deadline]).finally(() => clearTimeout(timer))
-  assert.equal(stuck.calls.at(-1), 'redis.quit')
+  await assert.rejects(Promise.race([step.run(), deadline]).finally(() => clearTimeout(timer)), /still being removed after 20 ms/)
+
+  const failing = botParts()
+  failing.parts.messageStore = { close: async () => {}, pendingDeletes: () => 3 }
+  await assert.rejects(shutdownSteps(failing.parts).find(s => s.name === 'finish message deletes').run(), /3 deleted message\(s\) could not be removed/)
 })
 
 test('a save that fails twice fails the step, so the bot exits with code 1', async () => {

@@ -64,12 +64,14 @@ const delay = ms => new Promise(resolve => { const t = setTimeout(resolve, ms); 
 // flushLogs sends the logs waiting to be grouped (busy servers). Webhook posts need no bot login, so this
 // works after the disconnect; it gets flushLogsMs.
 //
-// Deleted messages still being removed are finished (and failed DELETEs retried) before Postgres closes,
-// within deletesMs.
+// Deleted messages still being removed are finished, and failed DELETEs retried, right after the
+// disconnect, within deletesMs. If any may be left in storage the step fails, so it is logged and the
+// bot exits 1.
 function shutdownSteps ({ stopTimers, client, batcher, messageStore, pgPool, redis, flushLogs, disconnectMs = 2000, flushLogsMs = 1500, deletesMs = 2000 }) {
   return [
     { name: 'stop timers', run: async () => stopTimers() },
     { name: 'disconnect from Discord', run: () => Promise.race([client.destroy(), delay(disconnectMs)]) },
+    { name: 'finish message deletes', run: () => messageStore && finishDeletes(messageStore, deletesMs) },
     { name: 'send waiting logs', run: () => flushLogs && Promise.race([flushLogs(), delay(flushLogsMs)]) },
     {
       name: 'save buffered messages',
@@ -82,11 +84,17 @@ function shutdownSteps ({ stopTimers, client, batcher, messageStore, pgPool, red
         await batcher.flush()
       }
     },
-    { name: 'finish message deletes', run: () => messageStore && Promise.race([messageStore.close(), delay(deletesMs)]) },
     { name: 'close Postgres', run: () => new Promise(resolve => pgPool.end(resolve)) },
     // quit() waits for queued commands, which never finish while Redis is down.
     { name: 'close Redis', run: async () => { redis.status === 'ready' ? await redis.quit() : redis.disconnect() } }
   ]
+}
+
+async function finishDeletes (messageStore, deletesMs) {
+  const finished = await Promise.race([messageStore.close().then(() => true), delay(deletesMs).then(() => false)])
+  const left = messageStore.pendingDeletes()
+  if (!finished) throw new Error(`deleted messages were still being removed after ${deletesMs} ms; some may still be in storage`)
+  if (left) throw new Error(`${left} deleted message(s) could not be removed and may still be in storage`)
 }
 
 module.exports.shutdownSteps = shutdownSteps

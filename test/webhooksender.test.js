@@ -299,3 +299,27 @@ test('prepare() runs only once the log can be delivered, and what it adds is sen
   assert.equal(posts.length, 1)
   assert.equal(posts[0].options.files[0].name, 'a.txt')
 })
+
+test('without a webhook (none cached, none can be made), prepare() is not run', async () => {
+  const channel = { id: 'c1', permissionsFor: () => new PermissionsBitField(ALL) }
+  const posts = []
+  const send = createSender({
+    client: {
+      user: { id: 'bot', username: 'L', tag: 'L#1', displayAvatarURL: () => '' },
+      guilds: { cache: new Map([['g1', { id: 'g1', memberCount: 5, voiceStates: { cache: new Map() } }]]) },
+      channels: { cache: new Map([['c1', channel]]) },
+      guildSettingsCache: { g1: { getEventByName: () => 'c1', eventIsDisabled: () => false } },
+      rest: { post: async (...a) => posts.push(a) }
+    },
+    webhookCache: { getWebhook: async () => null, deleteWebhook: async () => {} },
+    ensureWebhook: async () => null,
+    confirmLogChannel: async () => null,
+    cacheGuild: async () => {},
+    logger: fakeLogger(),
+    stats: { incrementGuild () {}, incrementEvent () {}, incrementMisc () {} }
+  })
+  let prepared = 0
+  await send({ guildID: 'g1', eventName: 'messageDeleteBulk', embeds: [{ description: 'x' }], prepare: async () => { prepared++ } })
+  assert.equal(prepared, 0)
+  assert.equal(posts.length, 0)
+})

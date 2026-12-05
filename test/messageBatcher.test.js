@@ -318,8 +318,35 @@ test('forgetting an id again keeps it remembered for the full time from then', a
   b.forget(['a'])
   t = 1200
   b.forget(['c']) // sweeps expired entries
+  assert.equal(b.forgottenCount(), 2, 'a (until 1600) and c are remembered; b expired at 1100 and was swept')
   await b.addItem(row('a'))
   await b.addItem(row('b'))
   assert.equal(b.size(), 1, 'b expired; a, forgotten again at 600, is still remembered')
   assert.ok(b.getMessage('b'))
+})
+
+test('a message forgotten while its write waits for a connection is left out of the insert', async () => {
+  let connect
+  const connecting = new Promise(resolve => { connect = resolve })
+  const inserts = []
+  const pool = { getPostgresClient: async () => { await connecting; return { query: async sql => inserts.push(sql), release () {} } } }
+  const b = createBatcher({ pool, aes, size: '100' })
+  await b.addItem(row('secret'))
+  await b.addItem(row('other'))
+  const writing = b.flush() // taken from the buffer, waiting for a connection
+  await tick()
+  b.forget(['secret'])
+  connect()
+  await writing
+  assert.equal(inserts.length, 1)
+  assert.doesNotMatch(inserts[0], /'secret'/)
+  assert.match(inserts[0], /'other'/)
+
+  // When every row of a write was forgotten, no query is sent at all.
+  const c = createBatcher({ pool: { getPostgresClient: async () => ({ query: async sql => inserts.push(sql), release () {} }) }, aes, size: '100' })
+  await c.addItem(row('x'))
+  const only = c.submitBatch()
+  c.forget(['x'])
+  assert.equal(await only, 0)
+  assert.equal(inserts.length, 1)
 })
