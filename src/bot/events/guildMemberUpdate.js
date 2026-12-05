@@ -16,8 +16,13 @@ const MAX_AGE_MS = 10000
 //
 // oldMember is what discord.js had cached. When it had nothing, oldMember is partial: nickname,
 // screening and boost changes are then not logged, and the audit log is checked for roles and timeouts.
+//
+// member is discord.js's cached member, which it changes in place when the next update arrives. What
+// is compared is copied first (state), before any wait: a second change during the audit fetch must
+// not be taken for part of this one.
 function createHandler ({ client, cacheGuild, send, findEntry = findAuditEntry, now = Date.now, logger }) {
   return async (oldMember, member) => {
+    const state = stateOf(member)
     const { guild } = member
     if (!client.guildSettingsCache[guild.id]) await cacheGuild(guild.id)
     const settings = client.guildSettingsCache[guild.id]
@@ -26,24 +31,24 @@ function createHandler ({ client, cacheGuild, send, findEntry = findAuditEntry, 
     const logs = name => logsEvent(settings, name)
     const author = getAuthorField(member)
 
-    if (known && oldMember.nickname !== member.nickname && logs('guildMemberNickUpdate') && (!member.user.bot || settings.isLogBots())) {
-      const name = m => `${m.nickname ?? m.user.globalName ?? m.user.username}`
+    if (known && oldMember.nickname !== state.nickname && logs('guildMemberNickUpdate') && (!member.user.bot || settings.isLogBots())) {
+      const name = nickname => `${nickname ?? member.user.globalName ?? member.user.username}`
       await send({
         guildID: guild.id,
         eventName: 'guildMemberNickUpdate',
         embeds: [{
           author,
-          description: `<@${member.id}> ${member.nickname ? `(now ${markdownEscape(member.nickname)})` : ''} was updated`,
+          description: `<@${member.id}> ${state.nickname ? `(now ${markdownEscape(state.nickname)})` : ''} was updated`,
           fields: [
-            { name: 'New Name', value: markdownEscape(name(member)) },
-            { name: 'Old Name', value: markdownEscape(name(oldMember)) },
+            { name: 'New Name', value: markdownEscape(name(state.nickname)) },
+            { name: 'Old Name', value: markdownEscape(name(oldMember.nickname)) },
             idField({ User: member.id })
           ]
         }]
       })
     }
 
-    if (known && oldMember.pending && !member.pending && guild.features.includes(GuildFeature.MemberVerificationGateEnabled) && logs('guildMemberVerify')) {
+    if (known && oldMember.pending && !state.pending && guild.features.includes(GuildFeature.MemberVerificationGateEnabled) && logs('guildMemberVerify')) {
       await send({
         guildID: guild.id,
         eventName: 'guildMemberVerify',
@@ -51,7 +56,7 @@ function createHandler ({ client, cacheGuild, send, findEntry = findAuditEntry, 
       })
     }
 
-    const boosted = isBoosting(member)
+    const boosted = state.boosting
     if (known && isBoosting(oldMember) !== boosted && logs('guildMemberBoostUpdate')) {
       await send({
         guildID: guild.id,
@@ -61,21 +66,22 @@ function createHandler ({ client, cacheGuild, send, findEntry = findAuditEntry, 
     }
 
     if (!canPost(client, settings, 'guildMemberUpdate')) return
-    const rolesChanged = !known || !sameRoles(oldMember, member)
-    const timeoutChanged = !known || activeTimeout(oldMember, now()) !== activeTimeout(member, now())
+    const oldRoles = new Set(oldMember.roles.cache.keys())
+    const rolesChanged = !known || !sameIds(oldRoles, state.roles)
+    const timeoutChanged = !known || activeTimeout(oldMember.communicationDisabledUntilTimestamp, now()) !== activeTimeout(state.until, now())
     if (!rolesChanged && !timeoutChanged) return
 
     // Role and timeout changes are logged only with their audit entry (who did it), like upstream:
     // without one, nothing is sent. When only one kind changed, only that type is fetched. When the old
     // member is known, the entry must be this change: two changes moments apart are not both shown as
     // the newer one.
-    const isRoleEntry = e => e.action === AuditLogEvent.MemberRoleUpdate && (!known || rolesMatch(e, oldMember, member))
+    const isRoleEntry = e => e.action === AuditLogEvent.MemberRoleUpdate && (!known || rolesMatch(e, oldRoles, state.roles))
     const isTimeoutEntry = e => {
       const change = e.action === AuditLogEvent.MemberUpdate && changeOf(e, 'communication_disabled_until')
       if (!change) return false
       if (!known) return true
       const logged = Date.parse(change.new ?? '') || null
-      const current = member.communicationDisabledUntilTimestamp ?? null
+      const current = state.until
       // Within a second: the audit log and the gateway may write the time with different precision.
       return logged === null || current === null ? logged === current : Math.abs(logged - current) <= 1000
     }
@@ -145,10 +151,20 @@ function createHandler ({ client, cacheGuild, send, findEntry = findAuditEntry, 
   }
 }
 
-// The end of the member's timeout in ms, or null when it is not timed out at `at`. A timeout that
-// has run out stays set on the member until it changes, so it counts as none.
-function activeTimeout (member, at) {
-  const until = member.communicationDisabledUntilTimestamp ?? null
+// What the handler compares, copied from the member as it is now.
+function stateOf (member) {
+  return {
+    nickname: member.nickname,
+    pending: member.pending,
+    boosting: isBoosting(member),
+    roles: new Set(member.roles.cache.keys()),
+    until: member.communicationDisabledUntilTimestamp ?? null
+  }
+}
+
+// The end of a timeout in ms, or null when there is none at `at`. A timeout that has run out stays
+// set on the member until it changes, so it counts as none.
+function activeTimeout (until, at) {
   return until && until > at ? until : null
 }
 
@@ -159,19 +175,16 @@ function isBoosting (member) {
   return boosterRole ? member.roles.cache.has(boosterRole.id) : Boolean(member.premiumSinceTimestamp)
 }
 
-// Whether a role audit entry added and removed exactly the roles that changed between the two.
-function rolesMatch (entry, oldMember, member) {
+// Whether a role audit entry added and removed exactly the roles that changed (sets of role ids).
+function rolesMatch (entry, oldRoles, nowRoles) {
   const ids = key => new Set((changeOf(entry, key)?.new ?? []).map(r => r.id))
-  const same = (a, b) => a.size === b.size && [...a].every(id => b.has(id))
-  const added = new Set(member.roles.cache.filter((_, id) => !oldMember.roles.cache.has(id)).keys())
-  const removed = new Set(oldMember.roles.cache.filter((_, id) => !member.roles.cache.has(id)).keys())
-  return same(ids('$add'), added) && same(ids('$remove'), removed)
+  const added = new Set([...nowRoles].filter(id => !oldRoles.has(id)))
+  const removed = new Set([...oldRoles].filter(id => !nowRoles.has(id)))
+  return sameIds(ids('$add'), added) && sameIds(ids('$remove'), removed)
 }
 
-function sameRoles (a, b) {
-  const x = a.roles.cache
-  const y = b.roles.cache
-  return x.size === y.size && x.every((_, id) => y.has(id))
+function sameIds (a, b) {
+  return a.size === b.size && [...a].every(id => b.has(id))
 }
 
 // The audit entry lists roles as { id, name }; the current name is shown when the role still exists.

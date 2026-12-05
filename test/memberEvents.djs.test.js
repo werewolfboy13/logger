@@ -156,6 +156,44 @@ test('a kick: cached member with roles from a real removal and audit entry', asy
   assert.equal(pkg.embeds[0].footer.text, 'name400')
 })
 
+test('two role changes moments apart are each logged once, though the cached member changed during the fetch', async () => {
+  const { client, guild } = setup()
+  // u2 starts with Mods (500); a bot removes it, then adds Verified (501), while the first fetch runs
+  guild.roles._add(rawRole('501', 'Verified'))
+  let open
+  const gate = new Promise(resolve => { open = resolve })
+  const page = () => new GuildAuditLogs(guild, {
+    audit_log_entries: [
+      { id: String(SnowflakeUtil.generate({ timestamp: Date.now() })), action_type: AuditLogEvent.MemberRoleUpdate, target_id: '202', user_id: '401', changes: [{ key: '$add', new_value: [{ id: '501', name: 'Verified' }] }] },
+      { id: String(SnowflakeUtil.generate({ timestamp: Date.now() - 500 })), action_type: AuditLogEvent.MemberRoleUpdate, target_id: '202', user_id: '400', changes: [{ key: '$remove', new_value: [{ id: '500', name: 'Mods' }] }] }
+    ],
+    users: [rawUser('400'), rawUser('401')],
+    integrations: [],
+    webhooks: [],
+    guild_scheduled_events: [],
+    application_commands: [],
+    auto_moderation_rules: [],
+    threads: []
+  })
+  guild.fetchAuditLogs = async () => { await gate; return page() }
+  const send = recorder()
+  const handle = load('guildMemberUpdate').createHandler({
+    client: { ...client, guildSettingsCache: { 100: settingsWith({ guildMemberUpdate: 'log1' }) }, channels: client.channels },
+    cacheGuild: async () => {},
+    send,
+    logger: fakeLogger()
+  })
+  const running = []
+  // as the event middleware does for ungated events: the handler starts in the same tick as the emit
+  client.on(Events.GuildMemberUpdate, (oldMember, member) => running.push(handle(oldMember, member)))
+  const update = roles => client.actions.GuildMemberUpdate.handle({ guild_id: '100', user: rawUser('202'), roles, joined_at: new Date(5000).toISOString(), nick: null }, READY)
+  update([])
+  update(['501'])
+  open()
+  await Promise.all(running)
+  assert.deepEqual(send.sent.map(p => p.embeds[0].fields[0].value).sort(), [':x: **Mods**', '➕ **Verified**'])
+})
+
 test('a gateway invite is stripped to code, channel id and uses', () => {
   const { client } = setup()
   const invite = new Invite(client, { code: 'abc', uses: 3, max_uses: 10, channel_id: '600', guild: { id: '100', name: 'G' } })

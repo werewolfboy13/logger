@@ -107,11 +107,11 @@ function parseUses (uses) {
   return { uses: Number(count) || 0, max: Number(max) || 0 }
 }
 
-// The invite a new member used, by comparing the server's invites now (current) with the cached ones:
-// the only invite whose use count went up, or else the only cached invite that is gone, was at its
-// last use, and that Discord just said was deleted (deletedCodes; it deletes an invite at its last use).
-// Returns { invite } (null when nothing points to one) and unsure: true when several invites went up
-// (joins at the same time, or a cache out of date), so no guess is shown.
+// The invite a new member used, by comparing the server's invites now (current) with the cached ones.
+// Candidates: invites whose use count went up, and cached invites that are gone, were at their last
+// use, and that Discord just said were deleted (deletedCodes; it deletes an invite at its last use).
+// Returns { invite } when there is exactly one candidate (else null), and unsure: true when there are
+// several (joins at the same time, or a cache out of date), so no guess is shown.
 function findUsedInvite (current, cached, deletedCodes = new Set()) {
   const before = new Map(cached.map(i => [i.code, parseUses(i.uses).uses]))
   const increased = current.filter(i => before.has(i.code) && parseUses(i.uses).uses > before.get(i.code))

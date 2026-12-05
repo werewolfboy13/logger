@@ -29,7 +29,7 @@ function createHandler ({ inviteCache, send, logger, now = Date.now }) {
   }
 }
 
-// How the member got in, or null when unknown. Refreshes the cached invites for the next join. The
+// How the member got in, or null when unknown. A member's join refreshes the cached invites. The
 // cache is read before the server's invites are fetched: a one-use invite spent by this join is then
 // still in it, however slow the fetch.
 async function inviteUsed (member, inviteCache, logger) {

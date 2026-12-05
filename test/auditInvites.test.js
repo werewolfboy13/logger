@@ -209,6 +209,18 @@ test('deleting a server\'s invites waits for queued changes, so none writes them
   assert.equal(redis.data.has('linvites-g1'), false)
 })
 
+test('a change queued after an earlier one finished still waits for the one running', async () => {
+  const redis = fakeRedis()
+  const slow = { ...redis, get: async k => { const v = await redis.get(k); await new Promise(resolve => setTimeout(resolve, 5)); return v } }
+  const cache = createInviteCache({ redis: slow, aes })
+  const first = cache.insertInvite('g1', djsInvite('a', 0))
+  const second = cache.insertInvite('g1', djsInvite('b', 0))
+  await first
+  await new Promise(resolve => setImmediate(resolve)) // the second is reading now
+  await Promise.all([second, cache.insertInvite('g1', djsInvite('c', 0))])
+  assert.deepEqual((await cache.getCachedInvites('g1')).map(i => i.code), ['a', 'b', 'c'])
+})
+
 test('a failed change does not block the next one', async () => {
   const redis = fakeRedis()
   let fail = true

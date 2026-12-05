@@ -212,6 +212,9 @@ test('a bot join is OAuth, without matching or refreshing the invites', async ()
   await load('guildMemberAdd').createHandler({ inviteCache, send, logger: fakeLogger() })(memberOf(guildFetching(steps, [{ code: 'a', uses: 2, channelId: 'c1' }]), user('b1', { bot: true })))
   assert.equal(fieldsOf(send.sent[0])['Invite Used'], 'OAuth flow')
   assert.deepEqual(steps, [])
+  // also without Manage Server
+  await load('guildMemberAdd').createHandler({ inviteCache, send, logger: fakeLogger() })(memberOf(guildFetching(steps, [], { perms: [] }), user('b2', { bot: true })))
+  assert.equal(fieldsOf(send.sent[1])['Invite Used'], 'OAuth flow')
 })
 
 test('a join without Manage Server, or when the invites cannot be read, is still logged', async () => {
@@ -451,6 +454,19 @@ test('a timeout that ran out is not a change', async () => {
   assert.equal(find.calls.length + send.sent.length, 0)
 })
 
+test('a timeout of an uncached member is taken from its audit entry', async () => {
+  const guild = guildWith()
+  const u = user('u1')
+  const until = new Date(90000000).toISOString()
+  const set = { action: AuditLogEvent.MemberUpdate, executor: user('mod'), reason: null, changes: [{ key: 'communication_disabled_until', new: until }] }
+  const { handle, send, find } = updateHandler({ find: entries(set) })
+  await handle(memberOf(guild, u, { joinedTimestamp: null }), memberOf(guild, u, { communicationDisabledUntilTimestamp: 89999500 }))
+  assert.equal(find.calls[0].matches(set), true)
+  assert.equal(find.calls[0].matches({ action: AuditLogEvent.MemberUpdate, changes: [{ key: 'communication_disabled_until', new: new Date(1).toISOString() }] }), true, 'unknown before: any timeout entry')
+  assert.equal(send.sent[0].embeds[0].description, 'nameu1 (<@u1>) was timed out')
+  assert.equal(fieldsOf(send.sent[0]).Expiration, '<t:90000> (<t:90000:R>)')
+})
+
 test('an update with nothing logged changed does not fetch the audit log', async () => {
   const guild = guildWith()
   const u = user('u1')
@@ -501,6 +517,7 @@ test('a role entry must cover exactly the roles added and removed', async () => 
   await two.handle(memberOf(guild, u), memberOf(guild, u, { roles: [r('r1'), r('r3')] }))
   assert.equal(two.find.calls[0].matches(roleEntry([{ key: '$add', new: [{ id: 'r1' }] }])), false, 'only part of the change')
   assert.equal(two.find.calls[0].matches(roleEntry([{ key: '$add', new: [{ id: 'r3' }, { id: 'r1' }] }])), true)
+  assert.equal(two.find.calls[0].matches(roleEntry([{ key: '$add', new: [{ id: 'r3' }, { id: 'r1' }, { id: 'r2' }] }])), false, 'more than the change')
 })
 
 test('a timeout entry must match the timeout the member has now', async () => {
