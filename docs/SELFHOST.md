@@ -13,7 +13,8 @@ is needed to run it.
 
 ## Quick start (pull only)
 
-You need Docker with the Compose plugin (`docker compose version`). Node isn't needed.
+You need Docker Engine 25 or newer with the Compose plugin (`docker version`,
+`docker compose version`). Node isn't needed.
 
 1. Make a folder and download the two files:
 
@@ -193,9 +194,13 @@ unpinned `postgres` image with its data in `./pgdata`. That folder may be from a
 major version, which Postgres 18 can't start on, so move the data with a dump instead of reusing the
 folder:
 
-1. In the old folder, with the old compose file, dump the database:
+1. In the old folder, with the old compose file, dump the database. First pin the old file's
+   Postgres to the version that wrote the data: an unpinned `postgres` would now pull 18, which
+   can't open an older folder.
 
    ```bash
+   cat pgdata/PG_VERSION      # for example 16
+   # In docker-compose.yml, change "image: postgres" to "image: postgres:16" (that number).
    docker compose up -d postgres
    docker compose exec -T postgres pg_dump -U YOUR_PGUSER -d YOUR_PGDATABASE -Fc > logger.dump
    docker compose down

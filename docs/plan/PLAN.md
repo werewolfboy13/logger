@@ -143,6 +143,10 @@ of them.
   - My reading: `werewolfboy13/logger` incorporates the DHI Node image as the base of our own
     software, which is the case the Terms allow; republishing the DHI images on their own would
     not be. Not legal advice; the owner may want to confirm before the first public push.
+  - Gaps in that reading: I found no definition of "Docker Images" in either document, and the
+    Terms clause speaks of images "made available in Docker Hub", while our base is pulled from
+    `dhi.io`. The Apache 2.0 statements above cover DHI directly, so I read the Terms as the
+    narrower of the two, not as a bar; the owner decides.
 - **Postgres data path. Answer: mount the named volume at `/var/lib/postgresql` for both images;
   the data folder inside differs.**
   - Official `postgres:18`: `PGDATA=/var/lib/postgresql/18/docker`, `VOLUME /var/lib/postgresql`
@@ -172,9 +176,11 @@ of them.
   - `dhi.io` lookups need a `hostRules` entry with a Docker Hub token (read-only), stored as a
     Renovate secret.
   - Duplication to keep in mind: `compose.yaml` passes `${NODE_IMAGE:-dhi.io/node:26}` as a build
-    arg, which overrides the Dockerfile's default. If the Dockerfile's base is ever pinned by
-    digest, the compose default must be pinned the same way (Renovate updates both, as separate
-    dependencies), or compose builds keep using the floating tag.
+    arg, which overrides the Dockerfile's default, and `env.example` repeats the value. If the
+    Dockerfile's base is ever pinned by digest, those copies must be pinned the same way, or
+    compose builds keep using the floating tag. The Renovate pages above cover `ARG` defaults in a
+    Dockerfile and compose `image:` lines, not a `build.args` default or an env file, so those two
+    copies probably need a Renovate custom (regex) manager. Not verified.
   - Today the Dockerfile uses floating tags (`dhi.io/node:26`), so every CI build picks up the
     latest patched base; a scheduled rebuild (for example weekly `:edge`) covers base-image fixes
     between merges. Postgres and Redis are pinned by digest in the compose files and need Renovate
