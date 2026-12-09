@@ -158,7 +158,8 @@ test('a kick: cached member with roles from a real removal and audit entry', asy
 
 test('two role changes moments apart are each logged once, though the cached member changed during the fetch', async () => {
   const { client, guild } = setup()
-  // u2 starts with Mods (500); a bot removes it, then adds Verified (501), while the first fetch runs
+  // u2 starts with Mods (500); one moderator (400) removes it, then another (401) adds Verified (501),
+  // while the first fetch runs
   guild.roles._add(rawRole('501', 'Verified'))
   let open
   const gate = new Promise(resolve => { open = resolve })
@@ -192,6 +193,113 @@ test('two role changes moments apart are each logged once, though the cached mem
   open()
   await Promise.all(running)
   assert.deepEqual(send.sent.map(p => p.embeds[0].fields[0].value).sort(), [':x: **Mods**', '➕ **Verified**'])
+})
+
+// GET /guilds/:id/audit-logs with several entries, newest first; ageMs is how long ago each was made.
+function auditPageOf (guild, entries, users) {
+  return new GuildAuditLogs(guild, {
+    audit_log_entries: entries.map(({ ageMs = 0, ...e }) => ({ id: String(SnowflakeUtil.generate({ timestamp: Date.now() - ageMs })), ...e })),
+    users,
+    integrations: [],
+    webhooks: [],
+    guild_scheduled_events: [],
+    application_commands: [],
+    auto_moderation_rules: [],
+    threads: []
+  })
+}
+const timeoutEntry = (userId, until, ageMs = 0) => ({ action_type: AuditLogEvent.MemberUpdate, target_id: '202', user_id: userId, ageMs, changes: [{ key: 'communication_disabled_until', new_value: until }] })
+const expiration = pkg => pkg.embeds[0].fields.find(f => f.name === 'Expiration').value
+const tsOf = iso => { const s = Math.ceil(Date.parse(iso) / 1000); return `<t:${s}> (<t:${s}:R>)` }
+
+test('two timeouts moments apart are each logged with their own entry, though the cached member changed during the fetch', async () => {
+  const { client, guild } = setup()
+  const first = new Date(Date.now() + 3600000).toISOString()
+  const second = new Date(Date.now() + 7200000).toISOString()
+  let open
+  const gate = new Promise(resolve => { open = resolve })
+  guild.fetchAuditLogs = async () => {
+    await gate
+    return auditPageOf(guild, [timeoutEntry('401', second), timeoutEntry('400', first, 500)], [rawUser('400'), rawUser('401')])
+  }
+  const send = recorder()
+  const handle = load('guildMemberUpdate').createHandler({
+    client: { ...client, guildSettingsCache: { 100: settingsWith({ guildMemberUpdate: 'log1' }) }, channels: client.channels },
+    cacheGuild: async () => {},
+    send,
+    logger: fakeLogger()
+  })
+  const running = []
+  client.on(Events.GuildMemberUpdate, (oldMember, member) => running.push(handle(oldMember, member)))
+  const update = until => client.actions.GuildMemberUpdate.handle({ guild_id: '100', user: rawUser('202'), roles: ['500'], joined_at: new Date(5000).toISOString(), nick: null, communication_disabled_until: until }, READY)
+  update(first)
+  update(second) // discord.js patches the cached member in place: the first handler's member now has the second timeout
+  open()
+  await Promise.all(running)
+  const logs = send.sent.map(p => [expiration(p), p.embeds[0].fields.at(-1).value.match(/Perpetrator = (\d+)/)[1]])
+  assert.deepEqual(logs.sort(), [[tsOf(first), '400'], [tsOf(second), '401']].sort())
+})
+
+test('a change to the cached member while the settings load is not taken for this update', async () => {
+  const { client, guild } = setup()
+  const first = new Date(Date.now() + 3600000).toISOString()
+  const second = new Date(Date.now() + 7200000).toISOString()
+  guild.fetchAuditLogs = async () => auditPageOf(guild, [timeoutEntry('401', second), timeoutEntry('400', first, 500)], [rawUser('400'), rawUser('401')])
+  let open
+  const gate = new Promise(resolve => { open = resolve })
+  const fakeClient = { ...client, guildSettingsCache: {}, channels: client.channels }
+  const send = recorder()
+  const handle = load('guildMemberUpdate').createHandler({
+    client: fakeClient,
+    // the settings are not cached yet: every update waits for them to load
+    cacheGuild: async () => { await gate; fakeClient.guildSettingsCache[100] = settingsWith({ guildMemberUpdate: 'log1', guildMemberNickUpdate: 'log1' }) },
+    send,
+    logger: fakeLogger()
+  })
+  const running = []
+  client.on(Events.GuildMemberUpdate, (oldMember, member) => running.push(handle(oldMember, member)))
+  const update = (nick, until) => client.actions.GuildMemberUpdate.handle({ guild_id: '100', user: rawUser('202'), roles: ['500'], joined_at: new Date(5000).toISOString(), nick, communication_disabled_until: until }, READY)
+  update('first', first)
+  update('second', second)
+  open()
+  await Promise.all(running)
+  const nicks = send.sent.filter(p => p.eventName === 'guildMemberNickUpdate').map(p => p.embeds[0].fields.slice(0, 2).map(f => f.value))
+  assert.deepEqual(nicks.sort(), [['first', 'name202'], ['second', 'first']])
+  const timeouts = send.sent.filter(p => p.eventName === 'guildMemberUpdate').map(expiration)
+  assert.deepEqual(timeouts.sort(), [tsOf(first), tsOf(second)].sort())
+})
+
+test('a role deleted while the settings load does not make a kept role or the booster role look new', async () => {
+  const { client, guild } = setup()
+  guild.roles._add(rawRole('501', 'Verified'))
+  guild.roles._add(rawRole('502', 'Server Booster', { tags: { premium_subscriber: null } }))
+  assert.equal(guild.roles.premiumSubscriberRole.id, '502')
+  const update = nick => client.actions.GuildMemberUpdate.handle({ guild_id: '100', user: rawUser('202'), roles: ['500', '501', '502'], joined_at: new Date(5000).toISOString(), nick }, READY)
+  update(null) // u2 was given Verified and the booster role moments ago (logged then)
+  let fetches = 0
+  guild.fetchAuditLogs = async () => {
+    fetches++
+    return auditPageOf(guild, [{ action_type: AuditLogEvent.MemberRoleUpdate, target_id: '202', user_id: '400', changes: [{ key: '$add', new_value: [{ id: '501', name: 'Verified' }, { id: '502', name: 'Server Booster' }] }] }], [rawUser('400')])
+  }
+  let open
+  const gate = new Promise(resolve => { open = resolve })
+  const fakeClient = { ...client, guildSettingsCache: {}, channels: client.channels }
+  const send = recorder()
+  const handle = load('guildMemberUpdate').createHandler({
+    client: fakeClient,
+    cacheGuild: async () => { await gate; fakeClient.guildSettingsCache[100] = settingsWith({ guildMemberUpdate: 'log1', guildMemberBoostUpdate: 'log1' }) },
+    send,
+    logger: fakeLogger()
+  })
+  const [oldMember, member] = emitted(client, Events.GuildMemberUpdate, () => update('nick')) // only the nickname changed
+  const running = handle(oldMember, member)
+  // both roles are deleted while the settings load; discord.js works out members' roles from the server's
+  client.actions.GuildRoleDelete.handle({ guild_id: '100', role_id: '501' })
+  client.actions.GuildRoleDelete.handle({ guild_id: '100', role_id: '502' })
+  open()
+  await running
+  assert.equal(fetches, 0, 'no role or timeout change to look up')
+  assert.deepEqual(send.sent, [])
 })
 
 test('a gateway invite is stripped to code, channel id and uses', () => {
