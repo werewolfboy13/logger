@@ -15,7 +15,7 @@ const isIgnored = e => {
 async function init () {
   const missing = missingEnv(process.env)
   if (missing.length) {
-    console.error(`Missing required environment variables: ${missing.join(', ')}. Set them in .env (see .env.example).`)
+    console.error(`Missing required environment variables: ${missing.join(', ')}. Set them in .env (see env.example).`)
     process.exit(1)
   }
 

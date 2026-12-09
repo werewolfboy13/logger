@@ -1,5 +1,14 @@
-# dependencies
-node_modules
+# Allow-list: ignore everything, then let in only what the image build uses. Anything new (a .env,
+# node_modules or a symlink to it, local data, docs) stays out of the build context by default.
+*
+!package.json
+!package-lock.json
+!index.js
+!src/
+!test/
 
-# sensitive
-.env
+# Never send these, even from inside the allowed folders.
+**/node_modules
+**/.env
+**/.env.*
+**/.DS_Store

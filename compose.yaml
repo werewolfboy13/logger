@@ -1,0 +1,120 @@
+# Logger with Postgres and Redis. Every image here is public: no registry login is needed to run it.
+#
+#   cp env.example .env     # then fill in the required values
+#   docker compose up -d
+#
+# Building from a clone instead of pulling: `docker compose up -d --build`. The build tags its result
+# as werewolfboy13/logger:${LOGGER_TAG}, replacing the pulled image; `docker compose pull` gets the
+# published one back. See docs/SELFHOST.md.
+#
+# Postgres data lives in the `pgdata` volume. `docker compose down` keeps it; `down -v` DELETES it.
+
+name: logger
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
+services:
+  logger:
+    image: werewolfboy13/logger:${LOGGER_TAG:-latest}
+    build:
+      context: .
+      args:
+        NODE_IMAGE: ${NODE_IMAGE:-dhi.io/node:26}
+        NODE_DEV_IMAGE: ${NODE_DEV_IMAGE:-dhi.io/node:26-dev}
+    restart: unless-stopped
+    env_file: .env
+    init: true
+    read_only: true
+    tmpfs:
+      # The heartbeat file for the health check. Nothing else is written.
+      - /tmp:size=16m
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: ${LOGGER_MEM_LIMIT:-512m}
+    # On SIGTERM the bot saves its buffered messages and closes its connections, giving up after
+    # 8 s (src/bot/lifecycle.js). Docker waits this long before killing it.
+    stop_grace_period: 20s
+    logging: *logging
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - backend
+      - internet
+
+  postgres:
+    # postgres:18, pinned by digest (the multi-platform index). Renovate keeps it current.
+    image: postgres:18@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${PGUSER:?set PGUSER in .env}
+      POSTGRES_PASSWORD: ${PGPASSWORD:?set PGPASSWORD in .env}
+      POSTGRES_DB: ${PGDATABASE:-logger}
+    volumes:
+      # From 18 on, the official image keeps its data in /var/lib/postgresql/18/docker (PGDATA) and
+      # declares the volume at /var/lib/postgresql. Mount the parent, as its documentation says.
+      - pgdata:/var/lib/postgresql
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      # Over TCP on purpose: while the image initializes a new database it runs a temporary server
+      # on the Unix socket only, which must not count as ready.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "${PGUSER}", "-d", "${PGDATABASE:-logger}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+      start_interval: 2s
+    logging: *logging
+    networks:
+      - backend
+
+  redis:
+    # redis:8, pinned by digest (the multi-platform index). Renovate keeps it current.
+    image: redis:8@sha256:388ac71aef2483ab383a2efe3dfc8bbb1f746339e5239382969b35070b73d00b
+    restart: unless-stopped
+    # A cache only: no persistence. The bot refills it after a restart.
+    command:
+      - redis-server
+      - --requirepass
+      - ${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}
+      - --save
+      - ""
+      - --appendonly
+      - "no"
+    read_only: true
+    tmpfs:
+      # Redis's working directory. Nothing is saved there with persistence off.
+      - /data:size=16m
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      # Read by redis-cli in the health check, so a refused password makes it fail.
+      REDISCLI_AUTH: ${REDIS_PASSWORD}
+    healthcheck:
+      test: ["CMD", "redis-cli", "-e", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+      start_interval: 2s
+    logging: *logging
+    networks:
+      - backend
+
+networks:
+  # Postgres and Redis: no route to or from the internet. Only the bot reaches them.
+  backend:
+    internal: true
+  # The bot's way out, to Discord.
+  internet: {}
+
+volumes:
+  pgdata: {}

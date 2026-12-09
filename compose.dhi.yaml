@@ -1,0 +1,41 @@
+# Optional override: run Postgres and Redis on Docker Hardened Images instead of the official images.
+# Needs `docker login dhi.io` (a free Docker account).
+#
+#   docker compose -f compose.yaml -f compose.dhi.yaml up -d
+#
+# Or set COMPOSE_FILE=compose.yaml:compose.dhi.yaml in .env and use plain `docker compose`.
+#
+# DHI Postgres keeps its data in a different folder (/var/lib/postgresql/18/data) and runs as a
+# different user (uid 70) from the official image, so it uses its own volume, `pgdata-dhi`.
+# Switching between the two images does NOT carry the data over: dump it first and restore it
+# after (docs/SELFHOST.md, "Backups").
+
+services:
+  postgres:
+    # dhi.io/postgres:18, pinned by digest (the multi-platform index).
+    image: dhi.io/postgres:18@sha256:fee58cb16a92cd44da1d1b049d95f4e2eca19aeab1963f88867849b16cfd7033
+    volumes:
+      # DHI's documentation also says to mount the parent of PGDATA.
+      - pgdata-dhi:/var/lib/postgresql
+
+  redis:
+    # dhi.io/redis:8, pinned by digest (the multi-platform index). It runs as uid 65532 and has no
+    # shell, so the health check stays in exec form.
+    image: dhi.io/redis:8@sha256:e7223adb470c19cd09f0e30ec08761efb31be16bff59449fd67fa0a756b824d6
+    # The image's own config file comes first; the options after it override it.
+    command:
+      - redis-server
+      - /etc/redis/redis.conf
+      - --requirepass
+      - ${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}
+      - --save
+      - ""
+      - --appendonly
+      - "no"
+      # The image's config writes a PID file to /var/run, which is read-only here. An empty value
+      # means no PID file (Redis needs none when it runs in the foreground).
+      - --pidfile
+      - ""
+
+volumes:
+  pgdata-dhi: {}
