@@ -146,6 +146,8 @@ async function updateMessageByID (id, content) {
 }
 // Resolves once the queued UPDATEs have run (shutdown waits for it before Postgres closes).
 updateMessageByID.settled = () => Promise.allSettled([...queued.values()])
+// Messages with UPDATEs queued (tests).
+updateMessageByID.queued = () => queued.size
 
 exports.toggleLogBots = toggleLogBots
 exports.disableEvent = disableEvent

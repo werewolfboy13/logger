@@ -79,7 +79,19 @@ test('the bot prepares, registers listeners on its client, then logs in with BOT
   assert.equal(order.lifecycle.flushLogs, require('../src/bot/modules/webhooksender').flushQueued)
   // The message store gets the timed DELETE retry and the shutdown step.
   assert.equal(order.lifecycle.messageStore, require('../src/bot/utils/storedMessages').botMessageStore())
-  assert.equal(order.lifecycle.settleEdits, require('../src/db/interfaces/postgres/update').updateMessageByID.settled)
+  // Shutdown waits for edits being read and stored, then for the UPDATEs they queued.
+  const messageUpdate = require('../src/bot/events/messageUpdate')
+  const { updateMessageByID } = require('../src/db/interfaces/postgres/update')
+  const real = [messageUpdate.settled, updateMessageByID.settled]
+  const settles = []
+  messageUpdate.settled = async () => { await new Promise(resolve => setImmediate(resolve)); settles.push('handler') }
+  updateMessageByID.settled = async () => settles.push('updates')
+  try {
+    await order.lifecycle.settleEdits()
+  } finally {
+    [messageUpdate.settled, updateMessageByID.settled] = real
+  }
+  assert.deepEqual(settles, ['handler', 'updates'])
   // Shutdown cuts short the ban and invite-delete waits, and waits for those handlers.
   assert.equal(order.lifecycle.finishDelayed, require('../src/bot/modules/delayedWork').botDelayedWork().finish)
 })

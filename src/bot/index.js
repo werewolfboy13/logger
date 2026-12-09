@@ -45,7 +45,14 @@ async function init () {
   client.ignoredChannels = []
   client.guildSettingsCache = {}
 
-  const { shutdown } = setupLifecycle({ client, batcher, messageStore: botMessageStore(), pgPool, redis: global.redis, logger: global.logger, flushLogs: sendLog.flushQueued, settleEdits: require('../db/interfaces/postgres/update').updateMessageByID.settled, finishDelayed: require('./modules/delayedWork').botDelayedWork().finish })
+  // Edits still being read and stored by messageUpdate, then the UPDATEs they queued.
+  const messageUpdate = require('./events/messageUpdate')
+  const { updateMessageByID } = require('../db/interfaces/postgres/update')
+  const settleEdits = async () => {
+    await messageUpdate.settled()
+    await updateMessageByID.settled()
+  }
+  const { shutdown } = setupLifecycle({ client, batcher, messageStore: botMessageStore(), pgPool, redis: global.redis, logger: global.logger, flushLogs: sendLog.flushQueued, settleEdits, finishDelayed: require('./modules/delayedWork').botDelayedWork().finish })
   // Other code (logger.fatal, a failed startup) shuts down through this too.
   global.shutdown = shutdown
 

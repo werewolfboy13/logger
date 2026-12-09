@@ -39,3 +39,13 @@ test('edits stay in order when an earlier one finishes while others wait', async
   await Promise.all(edits)
   assert.deepEqual(sent, ['one', 'two', 'three', 'four'])
 })
+
+test('the queue forgets a message once its UPDATEs have run, failed or not', async () => {
+  stub('db/clients/postgres.js', { query: async (sql, [content]) => { if (aes.decrypt(content) === 'bad') throw new Error('db hiccup') } })
+  const { updateMessageByID } = fresh('db/interfaces/postgres/update.js')
+  const edits = [updateMessageByID('m', 'one'), updateMessageByID('m', 'bad'), updateMessageByID('n', 'two')]
+  assert.equal(updateMessageByID.queued(), 2)
+  await Promise.allSettled(edits)
+  await tick()
+  assert.equal(updateMessageByID.queued(), 0)
+})
