@@ -13,6 +13,7 @@ function setupLifecycle ({
   logger,
   flushLogs,
   settleEdits,
+  finishDelayed,
   proc = process,
   flushIntervalMs = 60 * 1000,
   timeoutMs = 8000,
@@ -39,7 +40,8 @@ function setupLifecycle ({
       pgPool,
       redis,
       flushLogs,
-      settleEdits
+      settleEdits,
+      finishDelayed
     })
   })
 

@@ -57,8 +57,14 @@ module.exports = { createShutdown }
 
 const delay = ms => new Promise(resolve => { const t = setTimeout(resolve, ms); t.unref?.() })
 
-// The bot's shutdown steps, in order. Discord goes first, so no message arrives after the buffer is
-// saved. Disconnecting waits for Discord to answer the close, which on a silent connection can take
+// The bot's shutdown steps, in order.
+//
+// finishDelayed cuts short the waits of event handlers that wait on purpose (a ban's second audit-log
+// look, a deleted invite kept a moment) and waits for those handlers, within delayedMs. It runs while
+// still connected, so the ban's second look can still read the audit log, and before the waiting logs
+// are sent, so the ban's log is among them.
+//
+// Discord goes next, so no message arrives after the buffer is saved. Disconnecting waits for Discord to answer the close, which on a silent connection can take
 // longer than the whole shutdown, so it gets disconnectMs before the save goes ahead anyway.
 //
 // flushLogs sends the logs waiting to be grouped (busy servers). Webhook posts need no bot login, so this
@@ -69,9 +75,10 @@ const delay = ms => new Promise(resolve => { const t = setTimeout(resolve, ms); 
 // bot exits 1.
 //
 // settleEdits waits for edits still being stored (their UPDATEs wait for their message's write).
-function shutdownSteps ({ stopTimers, client, batcher, messageStore, pgPool, redis, flushLogs, settleEdits, disconnectMs = 2000, flushLogsMs = 1500, deletesMs = 2000 }) {
+function shutdownSteps ({ stopTimers, client, batcher, messageStore, pgPool, redis, flushLogs, settleEdits, finishDelayed, disconnectMs = 2000, flushLogsMs = 1500, deletesMs = 2000, delayedMs = 1000 }) {
   return [
     { name: 'stop timers', run: async () => stopTimers() },
+    { name: 'finish delayed event work', run: () => finishDelayed && Promise.race([finishDelayed(), delay(delayedMs)]) },
     { name: 'disconnect from Discord', run: () => Promise.race([client.destroy(), delay(disconnectMs)]) },
     { name: 'finish message deletes', run: () => messageStore && finishDeletes(messageStore, deletesMs) },
     { name: 'send waiting logs', run: () => flushLogs && Promise.race([flushLogs(), delay(flushLogsMs)]) },

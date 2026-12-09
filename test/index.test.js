@@ -80,6 +80,8 @@ test('the bot prepares, registers listeners on its client, then logs in with BOT
   // The message store gets the timed DELETE retry and the shutdown step.
   assert.equal(order.lifecycle.messageStore, require('../src/bot/utils/storedMessages').botMessageStore())
   assert.equal(order.lifecycle.settleEdits, require('../src/db/interfaces/postgres/update').updateMessageByID.settled)
+  // Shutdown cuts short the ban and invite-delete waits, and waits for those handlers.
+  assert.equal(order.lifecycle.finishDelayed, require('../src/bot/modules/delayedWork').botDelayedWork().finish)
 })
 
 test('logger.fatal during startup goes to the bot\'s shutdown, and the bot does not log in', async () => {

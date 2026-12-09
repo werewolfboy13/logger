@@ -153,6 +153,22 @@ test('deleted messages still being removed finish before Postgres closes, within
   await assert.rejects(shutdownSteps(failing.parts).find(s => s.name === 'finish message deletes').run(), /3 deleted message\(s\) could not be removed/)
 })
 
+test('delayed event work is finished first, while still connected, within a limit', async () => {
+  const { calls, parts } = botParts()
+  parts.finishDelayed = async () => calls.push('delayed')
+  parts.flushLogs = async () => calls.push('logs')
+  for (const step of shutdownSteps(parts)) await step.run()
+  assert.deepEqual(calls, ['timers', 'delayed', 'discord', 'logs', 'flush', 'flush', 'postgres', 'redis.quit'])
+
+  const stuck = botParts()
+  stuck.parts.finishDelayed = () => new Promise(() => {})
+  const run = (async () => { for (const step of shutdownSteps({ ...stuck.parts, delayedMs: 20 })) await step.run() })()
+  let timer
+  const deadline = new Promise((resolve, reject) => { timer = setTimeout(() => reject(new Error('stuck finishing delayed work')), 1000) })
+  await Promise.race([run, deadline]).finally(() => clearTimeout(timer))
+  assert.deepEqual(stuck.calls, ['timers', 'discord', 'flush', 'flush', 'postgres', 'redis.quit'])
+})
+
 test('edits still being stored are waited for after the save, before Postgres closes', async () => {
   const { calls, parts } = botParts()
   parts.settleEdits = async () => calls.push('edits')

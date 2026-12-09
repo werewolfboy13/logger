@@ -4,7 +4,8 @@ const { getAuthorField, getEmbedFooter, userInfo, idField, reasonText } = requir
 const { formatUser } = require('../utils/formatUser')
 
 // Discord sometimes writes the ban's audit-log entry a moment after sending the event: when the first
-// look finds nothing, the bot looks once more after this long.
+// look finds nothing, the bot looks once more after this long. Shutdown cuts the wait short (see
+// modules/delayedWork) and waits for the ban to be logged.
 const RETRY_MS = 4000
 // How old (from the event) a ban entry for the user may be to count as this ban: tight on the first
 // look, so a softban moments before is not taken for it; wider on the second, for an entry Discord
@@ -51,7 +52,8 @@ module.exports = {
   createHandler,
   RETRY_MS,
   handle: (...args) => {
-    handler ??= createHandler({ send: require('../modules/webhooksender'), logger: global.logger })
-    return handler(...args)
+    const delayed = require('../modules/delayedWork').botDelayedWork()
+    handler ??= createHandler({ send: require('../modules/webhooksender'), wait: delayed.wait, logger: global.logger })
+    return delayed.track(handler(...args))
   }
 }
