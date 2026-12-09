@@ -1,0 +1,30 @@
+const { Events, AuditLogEvent } = require('discord.js')
+const { emojiSnapshot, emojiDetails, logEmojiChange } = require('../utils/emojiLog')
+
+// An emoji was removed from the server (eris: guildEmojisUpdate with one emoji fewer).
+function createHandler ({ now = Date.now, ...deps }) {
+  return async emoji => {
+    const since = now()
+    const e = emojiSnapshot(emoji)
+    await logEmojiChange(deps, {
+      guild: emoji.guild,
+      emoji: e,
+      type: AuditLogEvent.EmojiDelete,
+      since,
+      field: { name: 'Removed emoji', value: emojiDetails(e) },
+      thumbnail: false
+    })
+  }
+}
+
+let handler = null
+module.exports = {
+  on: Events.GuildEmojiDelete,
+  guildId: emoji => emoji.guild.id,
+  settingsName: 'guildEmojisUpdate',
+  createHandler,
+  handle: (...args) => {
+    handler ??= createHandler({ send: require('../modules/webhooksender'), logger: global.logger })
+    return handler(...args)
+  }
+}
