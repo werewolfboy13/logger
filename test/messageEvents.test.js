@@ -703,3 +703,32 @@ test('settled() resolves once the edits in line are stored', async () => {
   delete require.cache[require.resolve('../src/bot/events/messageUpdate.js')]
   await load('messageUpdate').settled()
 })
+
+test('the bot\'s settled() waits for the edits its handler has in line', async () => {
+  const path = require('node:path')
+  const stub = (relative, exports) => {
+    const file = require.resolve(path.join(__dirname, '..', 'src', relative))
+    require.cache[file] = { id: file, filename: file, loaded: true, exports }
+  }
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  const steps = []
+  stub('bot/utils/cacheGuild.js', async () => {})
+  stub('bot/utils/storedMessages.js', { botMessageStore: () => ({ find: async id => ({ id, content: 'old' }) }) })
+  stub('db/interfaces/postgres/update.js', { updateMessageByID: async () => { await gate; steps.push('stored') } })
+  stub('bot/modules/webhooksender.js', async () => {})
+  global.logger = fakeLogger()
+  global.bot = clientWith()
+  delete require.cache[require.resolve('../src/bot/events/messageUpdate.js')]
+  const messageUpdate = load('messageUpdate')
+  const handling = messageUpdate.handle({}, edited())
+  await new Promise(resolve => setImmediate(resolve))
+  const settling = messageUpdate.settled().then(() => steps.push('settled'))
+  for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(steps, [], 'still storing')
+  release()
+  await settling
+  await handling
+  delete global.bot
+  assert.deepEqual(steps, ['stored', 'settled'])
+})
