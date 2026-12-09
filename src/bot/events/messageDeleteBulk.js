@@ -1,6 +1,7 @@
 const { Events } = require('discord.js')
 const { formatUser } = require('../utils/formatUser')
 const { isIgnoredChannel, logsEvent } = require('../utils/logSettings')
+const { plainContent } = require('../utils/messageText')
 
 // Messages deleted together (a purge, or a ban that deletes a user's recent messages): removed from
 // storage in every server, and, where the server logs bulk deletes, logged with their text. The text
@@ -20,9 +21,10 @@ function createHandler ({ client, cacheGuild, store, send, paste, env = process.
     })
     if (!stored.length) return
 
+    // Plain text, as typed: stored text is Markdown escaped for embeds.
     const text = stored.map(m => {
       const user = client.users.cache.get(m.author_id)
-      return `${user ? formatUser(user) : 'Unknown user'} (${m.author_id}) | ${new Date(Number(m.ts)).toUTCString()}: ${m.content}`
+      return `${user ? formatUser(user) : 'Unknown user'} (${m.author_id}) | ${new Date(Number(m.ts)).toUTCString()}: ${plainContent(m.content)}`
     }).join('\r\n')
 
     const embed = {

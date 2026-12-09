@@ -143,10 +143,15 @@ test('deleted messages still being removed finish before Postgres closes, within
   // Stuck, or DELETEs still failing: the step fails (logged, exit code 1), and shutdown goes on.
   const stuck = botParts()
   stuck.parts.messageStore = { close: () => new Promise(() => {}), pendingDeletes: () => 0 }
-  const step = shutdownSteps({ ...stuck.parts, deletesMs: 20 }).find(s => s.name === 'finish message deletes')
-  let timer
-  const deadline = new Promise((resolve, reject) => { timer = setTimeout(() => reject(new Error('stuck finishing deletes')), 1000) })
-  await assert.rejects(Promise.race([step.run(), deadline]).finally(() => clearTimeout(timer)), /still being removed after 20 ms/)
+  const logger = fakeLogger()
+  const exits = []
+  const shutdown = createShutdown({ logger, exit: code => exits.push(code), timeoutMs: 1000, steps: shutdownSteps({ ...stuck.parts, deletesMs: 20 }) })
+  assert.equal(await shutdown('SIGTERM'), 1)
+  assert.deepEqual(exits, [1])
+  assert.deepEqual(stuck.calls, ['timers', 'discord', 'flush', 'flush', 'postgres', 'redis.quit'], 'the later steps still ran')
+  assert.match(logger.calls.error[0][0], /finish message deletes/)
+  assert.match(String(logger.calls.error[0][1]), /still being removed after 20 ms/)
+  assert.doesNotMatch(logger.calls.error.map(c => c[0]).join('\n'), /did not finish within/, 'not the overall time limit')
 
   const failing = botParts()
   failing.parts.messageStore = { close: async () => {}, pendingDeletes: () => 3 }

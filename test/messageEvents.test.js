@@ -369,6 +369,20 @@ const rows = [
   { id: 'm2', author_id: 'u9', content: 'second', ts: new Date(Date.UTC(2026, 0, 2)) }
 ]
 
+test('the text file and the paste show the text as typed, not as stored (escaped for embeds)', async () => {
+  const { storedContent } = require('../src/bot/utils/messageText')
+  const typed = '**hi** _there_ ~~gone~~ https://x.com/a_b (c) `code` ¯\\_(ツ)_/¯'
+  const escaped = [{ id: 'm1', author_id: 'u1', content: storedContent(typed), ts: new Date(Date.UTC(2026, 0, 1)) }]
+  const file = bulkSetup({ stored: escaped })
+  await file.handle(deletedMessages(['m1']), { id: 'c1', guildId: 'g1' })
+  assert.equal(file.sent[0].files[0].data.toString(), `Unknown user (u1) | Thu, 01 Jan 2026 00:00:00 GMT: ${typed}`)
+  const uploads = []
+  const env = { PASTE_CREATE_ENDPOINT: 'https://paste.example/documents', PASTE_BASE_URL: 'https://paste.example' }
+  const paste = bulkSetup({ stored: escaped, env, paste: async text => { uploads.push(text); return 'k' } })
+  await paste.handle(deletedMessages(['m1']), { id: 'c1', guildId: 'g1' })
+  assert.equal(uploads[0], `Unknown user (u1) | Thu, 01 Jan 2026 00:00:00 GMT: ${typed}`)
+})
+
 test('bulk-deleted messages are forgotten, and logged with a text file of what they said', async () => {
   const { handle, sent, forgotten } = bulkSetup({ stored: rows, users: [user('u1')] })
   await handle(deletedMessages(['m1', 'm2', 'm3']), { id: 'c1', guildId: 'g1' })
