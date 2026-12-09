@@ -1,106 +1,108 @@
-const send = require('../modules/webhooksender')
+const { Events, AuditLogEvent } = require('discord.js')
+const markdownEscape = require('markdown-escape')
+const { findAuditEntry } = require('../utils/auditLog')
+const { getAuthorField, idField } = require('../utils/embeds')
+const { colorOf, intToHex } = require('../utils/changeLogs')
+const { permissionNames } = require('../utils/permissions')
+const { truncate } = require('../utils/messageText')
 
-module.exports = {
-  name: 'guildRoleUpdate',
-  type: 'on',
-  handle: async (guild, role, oldRole) => {
-    const guildRoleUpdateEvent = {
+// How old (from the event) a role-update entry may be to count as this one, as upstream (3 s).
+const MAX_AGE_MS = 3000
+// When the first look finds no entry, the bot looks once more after this long. Upstream always waited
+// 1 s before its one look.
+const RETRY_MS = 3000
+
+// What is compared, in the order the fields are shown: [property, field name, audit-log change keys,
+// how a value is shown]. Changes with no audit-log key (managed) match any entry for the role.
+const PROPS = [
+  ['name', 'Name', ['name'], v => markdownEscape(v)],
+  ['color', 'Color', ['color', 'colors'], intToHex],
+  ['hoist', 'Hoist', ['hoist'], String],
+  ['mentionable', 'Mentionable', ['mentionable'], String],
+  ['icon', 'Icon', ['icon_hash', 'icon'], v => v ?? 'None'],
+  ['unicodeEmoji', 'Unicode Emoji', ['unicode_emoji'], v => v ?? 'None'],
+  ['managed', 'Managed', [], String]
+]
+
+// A role changed: its name, colour, display settings or permissions, with who changed it from the
+// audit log (or an unknown perpetrator). Like upstream, a change only of the role's position (dragging
+// roles fires one update per role moved) or of its tags is not logged.
+//
+// role is discord.js's cached role, which it changes in place when the next update arrives, so what is
+// compared is copied first, before any wait.
+function createHandler ({ send, findEntry = findAuditEntry, wait = ms => new Promise(resolve => setTimeout(resolve, ms)), now = Date.now, logger }) {
+  return async (oldRole, role) => {
+    const state = stateOf(role)
+    const was = stateOf(oldRole)
+    const since = now()
+    const { guild } = role
+
+    const changed = PROPS.filter(([prop]) => state[prop] !== was[prop])
+    const fields = changed.map(([prop, name, , show]) => ({
+      name,
+      value: truncate(`Now: ${show(state[prop])}\nWas: ${show(was[prop])}`, 1000)
+    }))
+    if (state.permissions !== was.permissions) {
+      const granted = permissionNames(state.permissions)
+      const had = permissionNames(was.permissions)
+      const lines = [...granted.filter(p => !had.includes(p)).map(p => `+ ${p}`), ...had.filter(p => !granted.includes(p)).map(p => `- ${p}`)]
+      if (lines.length) fields.push({ name: 'Permissions changed', value: truncate(`\n${lines.join('\n')}`, 1000) })
+    }
+    if (!fields.length) return
+
+    // The entry for this change: one of its keys is one that changed here. A burst of edits to the
+    // same role (dragging the colour picker) is not all credited to one entry's keys by mistake.
+    const keys = new Set([...changed.flatMap(([, , k]) => k), ...(state.permissions !== was.permissions ? ['permissions'] : [])])
+    const anyEntry = changed.some(([, , k]) => !k.length)
+    const look = () => findEntry(guild, {
+      type: AuditLogEvent.RoleUpdate,
+      targetId: role.id,
+      maxAgeMs: MAX_AGE_MS,
+      since,
+      matches: e => anyEntry || (e.changes ?? []).some(c => keys.has(c.key))
+    }, logger)
+    let entry = await look()
+    if (!entry) {
+      await wait(RETRY_MS)
+      entry = await look()
+    }
+    const perpetrator = entry?.executor ?? null
+    fields.push(idField({ Role: role.id, Perpetrator: perpetrator?.id ?? entry?.executorId ?? 'Unknown' }))
+    await send({
       guildID: guild.id,
       eventName: 'guildRoleUpdate',
-      who: null,
       embeds: [{
-        description: `A role was updated (${role.name})`,
-        fields: [],
-        color: role.color ? role.color : 3553599
+        ...(perpetrator ? { author: getAuthorField(perpetrator) } : {}),
+        description: `A role was updated (${truncate(markdownEscape(state.name), 200)})`,
+        fields,
+        color: state.color || 3553599
       }]
-    }
-    const oldKeys = Object.keys(oldRole)
-    oldKeys.forEach(prop => {
-      if (role[prop] !== oldRole[prop] && prop !== 'position' && prop !== 'permissions' && prop !== 'tags') {
-        if (prop === 'color') {
-          guildRoleUpdateEvent.embeds[0].fields.unshift({
-            name: toTitleCase(prop),
-            value: `Now: ${intToHex(role[prop])}\nWas: ${intToHex(oldRole[prop])}`
-          })
-        } else {
-          guildRoleUpdateEvent.embeds[0].fields.unshift({
-            name: toTitleCase(prop),
-            value: `Now: ${role[prop]}\nWas: ${oldRole[prop]}`
-          })
-        }
-      }
     })
-    if (role.permissions.allow !== oldRole.permissions.allow || role.permissions.deny !== oldRole.permissions.deny) {
-      const field = {
-        name: 'Permissions changed',
-        value: ''
-      }
-      const newPerms = Object.keys(role.permissions.json)
-      const oldPerms = Object.keys(oldRole.permissions.json)
-      const differentPerms = getDifference(newPerms, oldPerms).concat(getDifference(oldPerms, newPerms))
-      differentPerms.forEach(perm => {
-        if (role.permissions.json.hasOwnProperty(perm) && oldRole.permissions.json.hasOwnProperty(perm)) {
-          if (role.permissions.json[perm] === true && oldRole.permissions.json[perm] === false) {
-            field.value += `\n+ ${perm}`
-          } else if (role.permissions.json[perm] === false && oldRole.permissions.json[perm] === true) {
-            field.value += `\n− ${perm}`
-          }
-        } else if (role.permissions.json.hasOwnProperty(perm) && !oldRole.permissions.json.hasOwnProperty(perm)) {
-          if (role.permissions.json[perm]) {
-            field.value += `\n+ ${perm}`
-          } else {
-            field.value += `\n− ${perm}`
-          }
-        } else if (!role.permissions.json.hasOwnProperty(perm) && oldRole.permissions.json.hasOwnProperty(perm)) {
-          field.value += `\n- ${perm}`
-        }
-      })
-      if (field.value) guildRoleUpdateEvent.embeds[0].fields.push(field)
-    }
-    await setTimeout(async () => {
-      const logs = await guild.getAuditLog({ limit: 5, actionType: 31 })
-      const log = logs.entries.find(e => Date.now() - ((e.id / 4194304) + 1420070400000) < 3000)
-      if (log && log.user) {
-        guildRoleUpdateEvent.embeds[0].fields.push({
-          name: 'ID',
-          value: `\`\`\`ini\nRole = ${role.id}\nPerpetrator = ${log.user.id}\`\`\``
-        })
-        guildRoleUpdateEvent.embeds[0].author = {
-          name: `${log.user.username}#${log.user.discriminator}`,
-          icon_url: log.user.avatarURL
-        }
-        if (guildRoleUpdateEvent.embeds[0].fields.length === 1) return
-        await send(guildRoleUpdateEvent)
-      } else {
-        guildRoleUpdateEvent.embeds[0].fields.push({
-          name: 'ID',
-          value: `\`\`\`ini\nRole = ${role.id}\nPerpetrator = Unknown\`\`\``
-        })
-        if (guildRoleUpdateEvent.embeds[0].fields.length === 1) return
-        await send(guildRoleUpdateEvent)
-      }
-    }, 1000)
   }
 }
 
-function intToHex (num) {
-  num >>>= 0
-  const b = num & 0xFF
-  const g = (num & 0xFF00) >>> 8
-  const r = (num & 0xFF0000) >>> 16
-  return rgbToHex(r, g, b)
+function stateOf (role) {
+  return {
+    name: role.name,
+    color: colorOf(role),
+    hoist: role.hoist,
+    mentionable: role.mentionable,
+    icon: role.icon ?? null,
+    unicodeEmoji: role.unicodeEmoji ?? null,
+    managed: role.managed,
+    permissions: role.permissions?.bitfield ?? 0n
+  }
 }
 
-function toTitleCase (str) {
-  return str.replace(/\w\S*/g, function (txt) { return txt.charAt(0).toUpperCase() + txt.substr(1).toLowerCase() })
-}
-
-function rgbToHex (r, g, b) { // bitwise math is black magic
-  return '#' + ((1 << 24) + (r << 16) + (g << 8) + b).toString(16).slice(1)
-}
-
-function getDifference (array1, array2) {
-  return array1.filter(i => {
-    return array2.indexOf(i) < 0
-  })
+let handler = null
+module.exports = {
+  on: Events.GuildRoleUpdate,
+  guildId: (oldRole, role) => role.guild.id,
+  settingsName: 'guildRoleUpdate',
+  createHandler,
+  RETRY_MS,
+  handle: (...args) => {
+    handler ??= createHandler({ send: require('../modules/webhooksender'), logger: global.logger })
+    return handler(...args)
+  }
 }

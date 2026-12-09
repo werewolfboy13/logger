@@ -1,42 +1,58 @@
-const send = require('../modules/webhooksender')
+const { Events, AuditLogEvent } = require('discord.js')
+const { findAuditEntry } = require('../utils/auditLog')
+const { getAuthorField, idField, reasonText } = require('../utils/embeds')
+const { colorOf } = require('../utils/changeLogs')
+const { truncate } = require('../utils/messageText')
 
-module.exports = {
-  name: 'guildRoleDelete',
-  type: 'on',
-  handle: async (guild, role) => {
-    const guildRoleDeleteEvent = {
+// How old (from the event) a role-delete entry may be to count as this one, as upstream (3 s).
+const MAX_AGE_MS = 3000
+// When the first look finds no entry, the bot looks once more after this long.
+const RETRY_MS = 3000
+
+// A role was deleted, with who deleted it and why from the audit log.
+//
+// Without an entry it is still logged. Upstream then named the perpetrator "Deletion upon member
+// leaving" (Discord deletes a bot's own role, with no entry, when the bot leaves); this says so only for
+// a bot's role and "Unknown" otherwise. Upstream sent nothing when the audit-log fetch failed; here a
+// failed fetch is logged like a missing entry (findAuditEntry does not tell them apart).
+function createHandler ({ send, findEntry = findAuditEntry, wait = ms => new Promise(resolve => setTimeout(resolve, ms)), now = Date.now, logger }) {
+  return async role => {
+    const { guild } = role
+    const since = now()
+    const look = () => findEntry(guild, { type: AuditLogEvent.RoleDelete, targetId: role.id, maxAgeMs: MAX_AGE_MS, since }, logger)
+    let entry = await look()
+    if (!entry) {
+      await wait(RETRY_MS)
+      entry = await look()
+    }
+    const perpetrator = entry?.executor ?? null
+    const unknown = role.managed && role.tags?.botId ? 'Deletion upon member leaving' : 'Unknown'
+    await send({
       guildID: guild.id,
       eventName: 'guildRoleDelete',
       embeds: [{
+        ...(perpetrator ? { author: getAuthorField(perpetrator) } : {}),
         description: 'A role was deleted',
         fields: [
-          {
-            name: 'Name',
-            value: role.name
-          }, {
-            name: 'Reason',
-            value: 'None.'
-          }, {
-            name: 'ID',
-            value: `\`\`\`ini\nRole = ${role.id}\nPerpetrator = Deletion upon member leaving\`\`\``
-          }],
-        color: role.color ? role.color : 3553599
+          { name: 'Name', value: truncate(role.name, 1000) },
+          { name: 'Reason', value: entry?.reason ? reasonText(entry.reason) : 'None.' },
+          idField({ Role: role.id, Perpetrator: perpetrator?.id ?? entry?.executorId ?? unknown })
+        ],
+        color: colorOf(role) || 3553599
       }]
-    }
-    const logs = await guild.getAuditLog({ limit: 5, actionType: 32 }).catch(() => {})
-    if (!logs) return
-    const log = logs.entries.find(e => e.targetID === role.id && (new Date().getTime() - new Date((e.id / 4194304) + 1420070400000).getTime()) < 3000)
-    if (log) {
-      const perp = log.user
-      if (log.reason) guildRoleDeleteEvent.embeds[0].fields[1].value = log.reason
-      guildRoleDeleteEvent.embeds[0].fields[2].value = `\`\`\`ini\nRole = ${role.id}\nPerpetrator = ${perp.id}\`\`\``
-      guildRoleDeleteEvent.embeds[0].author = {
-        name: `${perp.username}#${perp.discriminator}`,
-        icon_url: perp.avatarURL
-      }
-      await send(guildRoleDeleteEvent)
-    } else {
-      await send(guildRoleDeleteEvent)
-    }
+    })
+  }
+}
+
+let handler = null
+module.exports = {
+  on: Events.GuildRoleDelete,
+  guildId: role => role.guild.id,
+  settingsName: 'guildRoleDelete',
+  createHandler,
+  RETRY_MS,
+  handle: (...args) => {
+    handler ??= createHandler({ send: require('../modules/webhooksender'), logger: global.logger })
+    return handler(...args)
   }
 }

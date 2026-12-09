@@ -1,265 +1,219 @@
-const { Permission } = require('eris')
-const send = require('../modules/webhooksender')
+const { Events, AuditLogEvent, ChannelType, OverwriteType, PermissionFlagsBits, VideoQualityMode } = require('discord.js')
 const escape = require('markdown-escape')
+const { findAuditEntry } = require('../utils/auditLog')
+const { getAuthorField, idField, fitFields, embedSize } = require('../utils/embeds')
+const { colorOf, canUseExternalEmojis } = require('../utils/changeLogs')
+const { FLAG_NAMES } = require('../utils/permissions')
+const { formatUser } = require('../utils/formatUser')
+const { isIgnoredChannel } = require('../utils/logSettings')
+const { truncate } = require('../utils/messageText')
+
 const CHANNEL_TYPE_MAP = {
-  0: 'Text channel',
-  2: 'Voice channel',
-  4: 'Category channel',
-  5: 'Announcement channel',
-  13: 'Stage channel',
-  15: 'Forum channel'
+  [ChannelType.GuildText]: 'Text channel',
+  [ChannelType.GuildVoice]: 'Voice channel',
+  [ChannelType.GuildCategory]: 'Category channel',
+  [ChannelType.GuildAnnouncement]: 'Announcement channel',
+  [ChannelType.GuildStageVoice]: 'Stage channel',
+  [ChannelType.GuildForum]: 'Forum channel',
+  [ChannelType.GuildMedia]: 'Media channel'
 }
+const UNKNOWN_AUTHOR = { name: 'Unknown User', icon_url: 'https://logger.bot/staticfiles/red-x.png' }
+const COLOR = 0x03d3fc
 
-const canUseExternal = guild => {
-  const logChannelID = global.bot.guildSettingsCache[guild.id].event_logs.channelUpdate
-  if (logChannelID) {
-    const logChannel = global.bot.getChannel(logChannelID)
-    const permOverwrite = !!logChannel.permissionOverwrites.get(guild.id)?.json.useExternalEmojis
-    if (permOverwrite) return true
+// An entry for the channel this recent may be this change. Upstream took the newest entry of the type
+// it guessed, however old; here an entry must also be for what changed (see matches below).
+const MAX_AGE_MS = 10000
+// When the first look finds no entry, the bot looks once more after this long.
+const RETRY_MS = 3000
+
+// The settings compared, in the order shown: [property, field name, audit-log change key, how a value
+// is shown]. The field names are upstream's (its audit-log keys in title case), and so are the texts.
+// Changes to anything else (the category, permission sync, forum tags, archive duration, flags) are not
+// logged; upstream showed them only as "<unknown>", when it logged them at all.
+const PROPS = [
+  ['name', 'Name', 'name', v => escape(v ?? '')],
+  ['type', 'Type', 'type', v => CHANNEL_TYPE_MAP[v] ?? 'Unsupported channel type'],
+  ['nsfw', 'Nsfw', 'nsfw', v => v ? 'enabled' : 'disabled'],
+  ['rateLimitPerUser', 'Rate Limit Per User', 'rate_limit_per_user', v => `${v ?? 0} second(s)`],
+  ['bitrate', 'Bitrate', 'bitrate', v => `${(v ?? 0) / 1000}kbps`],
+  ['userLimit', 'User Limit', 'user_limit', v => v || 'unrestricted'],
+  ['rtcRegion', 'Rtc Region', 'rtc_region', v => v || 'Automatic'],
+  // Upstream showed every mode but 1 as 720p, so also the unset (automatic) one.
+  ['videoQualityMode', 'Video Quality Mode', 'video_quality_mode', v => v === VideoQualityMode.Full ? '720p' : 'Automatic']
+]
+
+// A server channel changed: its settings, or its permission overwrites (one created, removed or
+// changed), with who did it from the audit log. Not logged, as upstream: ignored channels, changes made
+// by bots when the server does not log bots, and an update with nothing shown (a reorder).
+//
+// Differences from upstream:
+// - Upstream logged nothing for an update that moved the channel, even when it changed more ("flawed
+//   logic", its comment says); here the position is not compared and the rest is logged.
+// - Upstream guessed one audit-log type from the overwrite counts and showed one kind of change; this
+//   compares the channel before and after, shows every change, and looks for any matching entry.
+// - Upstream logged nothing without an audit-log entry, but it took any entry for the channel however
+//   old, so it nearly always had one. This logs without one, with upstream's
+//   "Unknown, no audit log entry".
+// - A created member overwrite is logged; upstream dropped it. Member overwrites are named by the
+//   member's name, not a mention, which Discord does not show in a field name.
+//
+// newChannel is discord.js's cached channel, which it changes in place when the next update arrives,
+// so what is compared is copied first, before any wait.
+function createHandler ({ client, send, findEntry = findAuditEntry, wait = ms => new Promise(resolve => setTimeout(resolve, ms)), now = Date.now, logger }) {
+  return async (oldChannel, newChannel) => {
+    const state = stateOf(newChannel)
+    const was = stateOf(oldChannel)
+    const since = now()
+    const { guild } = newChannel
+    if (!guild) return
+    const settings = client.guildSettingsCache[guild.id]
+    if (!settings || isIgnoredChannel(settings, newChannel.id, newChannel)) return
+
+    const embed = {
+      author: UNKNOWN_AUTHOR,
+      color: COLOR,
+      description: `${CHANNEL_TYPE_MAP[state.type] ?? 'unsupported channel'} <#${newChannel.id}> was updated (${truncate(escape(state.name ?? ''), 200)})`,
+      fields: [{ name: 'Creation date', value: `<t:${Math.round(newChannel.createdTimestamp / 1000)}:F>`, inline: true }]
+    }
+    const changedProps = PROPS.filter(([prop]) => state[prop] !== was[prop])
+    const shown = changedProps.map(([prop, name, , show]) => ({ name, value: truncate(`Now: ${show(state[prop])}\nWas: ${show(was[prop])}`, 1000) }))
+    // A topic goes after the name; long ones go in the description, as upstream.
+    const topic = topicChange(state.topic, was.topic)
+    if (topic && !topic.description) shown.splice(changedProps[0]?.[0] === 'name' ? 1 : 0, 0, topic)
+
+    const created = [...state.overwrites.keys()].filter(id => !was.overwrites.has(id))
+    const removed = [...was.overwrites.keys()].filter(id => !state.overwrites.has(id))
+    const updated = [...state.overwrites.keys()].filter(id => {
+      const a = state.overwrites.get(id)
+      const b = was.overwrites.get(id)
+      return b && (a.allow !== b.allow || a.deny !== b.deny)
+    })
+    const roleOf = id => guild.roles.cache.get(id)
+    const whoFor = (id, type) => type === OverwriteType.Role ? `role ${roleOf(id)?.name ?? id}` : `member <@${id}>`
+    for (const id of created) {
+      const { type } = state.overwrites.get(id)
+      shown.push({ name: 'Overwrite Created', value: `For: ${truncate(whoFor(id, type), 1000)}` })
+      if (type === OverwriteType.Role) embed.color = colorOf(roleOf(id)) || COLOR
+    }
+    for (const id of removed) {
+      const { type } = was.overwrites.get(id)
+      shown.push({ name: 'Overwrite Removed', value: `For: ${truncate(whoFor(id, type), 1000)}` })
+      if (type === OverwriteType.Role) embed.color = colorOf(roleOf(id)) || COLOR
+    }
+    if (updated.length) {
+      const external = canUseExternalEmojis(client, guild, settings.getEventByName('channelUpdate'))
+      const allow = external ? '<:onswitch:827651433750855710>' : 'ALLOW'
+      const deny = external ? '<:offswitch:827651237293981736>' : 'DENY'
+      for (const id of updated) {
+        const a = state.overwrites.get(id)
+        const b = was.overwrites.get(id)
+        let title
+        if (a.type === OverwriteType.Role) {
+          const role = roleOf(id)
+          title = `role ${role?.name ?? id}`
+          if (colorOf(role)) embed.color = colorOf(role)
+        } else {
+          const member = guild.members.cache.get(id)
+          title = `member ${member ? formatUser(member) : id}`
+        }
+        const lines = permissionChanges(b, a).map(([name, setting]) => setting === 'allow' ? `${allow} ${name}` : setting === 'deny' ? `${deny} ${name}` : `⚖️ neutral/inherit ${name}`)
+        shown.push(...chunkLines(truncate(title, 200), lines))
+      }
+    }
+    if (!shown.length && !topic?.description) return
+    if (topic?.description) embed.description += topic.description
+
+    const keys = new Set(changedProps.map(([, , key]) => key))
+    if (state.topic !== was.topic) keys.add('topic')
+    const createdIds = new Set(created)
+    const removedIds = new Set(removed)
+    const updatedIds = new Set(updated)
+    const matches = e => {
+      if (e.action === AuditLogEvent.ChannelUpdate) return (e.changes ?? []).some(c => keys.has(c.key))
+      if (e.action === AuditLogEvent.ChannelOverwriteCreate) return createdIds.has(e.extra?.id)
+      if (e.action === AuditLogEvent.ChannelOverwriteDelete) return removedIds.has(e.extra?.id)
+      if (e.action === AuditLogEvent.ChannelOverwriteUpdate) return updatedIds.has(e.extra?.id)
+      return false
+    }
+    const look = () => findEntry(guild, { type: undefined, limit: 50, targetId: newChannel.id, maxAgeMs: MAX_AGE_MS, since, matches }, logger)
+    let entry = await look()
+    if (!entry) {
+      await wait(RETRY_MS)
+      entry = await look()
+    }
+    const user = entry?.executor ?? null
+    if (user?.bot && !settings.isLogBots()) return
+
+    if (user) {
+      embed.author = getAuthorField(guild.members.cache.get(user.id) ?? user)
+      if (state.type === ChannelType.GuildStageVoice) {
+        embed.description = `Stage Channel **${truncate(escape(state.name ?? ''), 200)}** was ${state.topic == null ? 'closed' : 'opened'}`
+      }
+    }
+    embed.fields.push(...fitFields(shown, { used: embedSize(embed) + 200, slots: 23 }))
+    embed.fields.push(idField({ User: user?.id ?? entry?.executorId ?? 'Unknown, no audit log entry', Channel: newChannel.id }))
+    await send({ guildID: guild.id, eventName: 'channelUpdate', embeds: [embed] })
   }
-  return !!guild.roles.get(guild.id)?.permissions.json.useExternalEmojis
 }
 
+function stateOf (channel) {
+  const state = { topic: channel.topic ?? null, overwrites: new Map() }
+  for (const [prop] of PROPS) state[prop] = channel[prop] ?? null
+  for (const ow of channel.permissionOverwrites?.cache?.values() ?? []) {
+    state.overwrites.set(ow.id, { type: ow.type, allow: ow.allow.bitfield, deny: ow.deny.bitfield })
+  }
+  return state
+}
+
+// The topic shown as upstream did: escaped, in backticks (a topic can be only spaces), or
+// "<no topic set>". Returns null when nothing visible changed. When both are long, the topics go in
+// the description ({ description }) instead of a field.
+function topicChange (now, was) {
+  if (now === was) return null
+  const text = t => t?.trim() ? escape(t.replace(/~/g, '\\~'), ['angle brackets']) : '<no topic set>'
+  const newTopic = text(now)
+  const oldTopic = text(was)
+  if (newTopic === oldTopic) return null
+  if ((now?.length ?? 0) + (was?.length ?? 0) > 1000) {
+    return { description: `\n\n**__New topic__**\n\`${truncate(newTopic, 1500)}\`\n\n**__Old topic__**\n\`${truncate(oldTopic, 1500)}\`` }
+  }
+  return { name: 'Topic', value: truncate(`Now: \`${newTopic}\`\nWas: \`${oldTopic}\``, 1000) }
+}
+
+// Each permission whose setting in an overwrite changed: [readable name, 'allow' | 'deny' | 'neutral'].
+function permissionChanges (before, after) {
+  const setting = (ow, bit) => (ow.allow & bit) === bit ? 'allow' : (ow.deny & bit) === bit ? 'deny' : 'neutral'
+  const seen = new Set()
+  const out = []
+  for (const [flag, bit] of Object.entries(PermissionFlagsBits)) {
+    const name = FLAG_NAMES[flag] ?? flag
+    if (seen.has(name)) continue
+    seen.add(name)
+    const now = setting(after, bit)
+    if (now !== setting(before, bit)) out.push([name, now])
+  }
+  return out
+}
+
+// Lines in fields of at most ~1,000 characters, as upstream split them ("<title> continued").
+function chunkLines (title, lines) {
+  const fields = [{ name: title, value: '' }]
+  for (const line of lines) {
+    if (fields.at(-1).value.length + line.length + 1 > 1000) fields.push({ name: `${title} continued`, value: '' })
+    fields.at(-1).value += `\n${line}`
+  }
+  return fields.filter(f => f.value)
+}
+
+let handler = null
 module.exports = {
-  name: 'channelUpdate',
-  type: 'on',
-  handle: async (channel, oldChannel) => { // ignore updates of dm and group channels
-    if (channel.type === 1 || channel.type === 3) return
-    if (channel.position !== oldChannel.position) return // flawed logic
-    if (global.bot.guildSettingsCache[channel.guild.id].isChannelIgnored(channel.id)) return
-    const channelUpdateEvent = {
-      guildID: channel.guild.id,
-      eventName: 'channelUpdate',
-      embeds: [{
-        author: {
-          name: 'Unknown User',
-          icon_url: 'https://logger.bot/staticfiles/red-x.png'
-        },
-        color: 0x03d3fc,
-        description: `${CHANNEL_TYPE_MAP[channel.type] ? CHANNEL_TYPE_MAP[channel.type] : 'unsupported channel'} <#${channel.id}> was updated (${escape(channel.name)})`,
-        fields: [{
-          name: 'Creation date',
-          value: `<t:${Math.round(((channel.id / 4194304) + 1420070400000) / 1000)}:F>`,
-          inline: true
-        }]
-      }]
-    }
-    let channelOverwrites = channel.permissionOverwrites.map(o => o) // convert to array
-    let oldOverwrites = oldChannel.permissionOverwrites.map(o => o)
-    let uniques = getDifference(channelOverwrites, oldOverwrites)
-    if (oldOverwrites.length > channelOverwrites.length) {
-      uniques = getDifference(oldOverwrites, channelOverwrites)
-    }
-    let auditLogId
-    if (channelOverwrites.length > oldOverwrites.length) {
-      auditLogId = 13
-      channelOverwrites = channelOverwrites.filter(val => !uniques.includes(val))
-    } else if (oldOverwrites.length > channelOverwrites.length) {
-      auditLogId = 15
-      oldOverwrites = oldOverwrites.filter(val => !uniques.includes(val))
-    } else if (channel.topic !== oldChannel.topic || channel.nsfw !== oldChannel.nsfw || channel.name !== oldChannel.name || channel.rateLimitPerUser !== oldChannel.rateLimitPerUser || channel.rtcRegion !== oldChannel.rtcRegion || channel.videoQualityMode !== oldChannel.videoQualityMode || channel.userLimit !== oldChannel.userLimit) {
-      auditLogId = 11
-    } else auditLogId = 14
-
-    const logs = await channel.guild.getAuditLog({ limit: 5, actionType: auditLogId }).catch(() => {})
-    if (!logs) return
-    const log = logs.entries.find(e => e.targetID === channel.id)
-    if (!log) return // there should always be an audit log
-    const user = log?.user
-    if (user?.bot && !global.bot.guildSettingsCache[channel.guild.id].isLogBots()) return
-    if (auditLogId === 11) {
-      const toIter = Object.keys(log.before).length >= Object.keys(log.after).length ? log.before : log.after
-      for (const changedKey in toIter) {
-        if (changedKey === 'topic') {
-          if ((channel.topic?.length || 0) + (oldChannel.topic?.length || 0) > 1000) {
-            let newTopic = '<no topic set>'
-            let oldTopic = '<no topic set>'
-            if (channel.topic !== null && channel.topic.trim()) {
-              newTopic = escape(channel.topic.replace(/~/g, '\\~'), ['angle brackets'])
-            }
-            if (oldChannel.topic !== null && oldChannel.topic.trim()) {
-              oldTopic = escape(oldChannel.topic.replace(/~/g, '\\~'), ['angle brackets'])
-            }
-            if (newTopic === oldTopic) {
-              continue
-            }
-            channelUpdateEvent.embeds[0].description += `\n\n**__New topic__**\n\`${newTopic}\`\n\n**__Old topic__**\n\`${oldTopic}\``
-          } else {
-            let newTopic = '<no topic set>'
-            let oldTopic = '<no topic set>'
-            if (channel.topic !== null && channel.topic.trim()) {
-              newTopic = escape(channel.topic.replace(/~/g, '\\~'), ['angle brackets'])
-            }
-            if (oldChannel.topic !== null && oldChannel.topic.trim()) {
-              oldTopic = escape(oldChannel.topic.replace(/~/g, '\\~'), ['angle brackets'])
-            }
-            if (newTopic === oldTopic) {
-              channelUpdateEvent.embeds[0].fields.push({
-                name: 'Topic',
-                value: '<no topic set>'
-              })
-            } else {
-              channelUpdateEvent.embeds[0].fields.push({
-                name: 'Topic',
-                value: `Now: \`${newTopic}\`\nWas: \`${oldTopic}\``
-              })
-            }
-          }
-          // using `` to surround topic because topic can be just spaces
-          continue
-        }
-        if (changedKey === 'tags') continue
-        const changes = transformAuditLogEntry(changedKey, log.before[changedKey], log.after[changedKey])
-        channelUpdateEvent.embeds[0].fields.push({
-          name: toTitleCase(changedKey),
-          value: `Now: ${changes.after}\nWas: ${changes.before}`
-        })
-      }
-    } else {
-      if (Object.keys(log.after).length !== 0 && Object.keys(log.before).length === 0) {
-        const nRole = channel.guild.roles.get(log.after.id)
-        if (!nRole) return
-        channelUpdateEvent.embeds[0].fields.push({
-          name: 'Overwrite Created',
-          value: `For: ${log.after.type === 0 ? `role ${nRole.name}` : `member <@${log.after.id}>`}`
-        })
-        if (log.after.type === 0) {
-          channelUpdateEvent.embeds[0].color = nRole.color || 0x03d3fc
-        }
-      } else if (Object.keys(log.before).length !== 0 && Object.keys(log.after).length === 0) {
-        channelUpdateEvent.embeds[0].fields.push({
-          name: 'Overwrite Removed',
-          value: `For: ${log.before.type === 0 ? `role ${channel.guild.roles.get(log.before.id) ? channel.guild.roles.get(log.before.id).name : log.before.id}` : `member <@${log.before.id}>`}`
-        })
-        if (log.before.type === 0) {
-          const role = channel.guild.roles.get(log.before.id)
-          channelUpdateEvent.embeds[0].color = role?.color || 0x03d3fc
-        }
-      } else {
-        channelOverwrites.forEach(newOverwrite => {
-          const oldOverwrite = oldOverwrites.find(ow => ow.id === newOverwrite.id)
-          if (!newOverwrite || !oldOverwrite) return
-          const newPerms = Object.keys(newOverwrite.json)
-          const oldPerms = Object.keys(oldOverwrite.json)
-          const differentPerms = (newPerms.length >= oldPerms.length ? newPerms.concat(getDifference(newPerms, oldPerms)) : oldPerms.concat(oldPerms, newPerms)).filter((v, i, self) => self.indexOf(v) === i)
-          if (channel.permissionOverwrites.map(o => `${o.allow}|${o.deny}`).toString() === oldChannel.permissionOverwrites.map(o => `${o.allow}|${o.deny}`).toString()) return
-          let overwriteName = `${newOverwrite.type === 1 ? 'member' : 'role'} `
-          if (newOverwrite.type === 1) {
-            const member = channel.guild.members.get(newOverwrite.id)
-            if (member) {
-              overwriteName += member.username + member.nick ? `(${member.mention})` : ''
-            }
-          } else if (newOverwrite.type === 0) {
-            const role = channel.guild.roles.find(r => r.id === newOverwrite.id)
-            if (!role) return
-            overwriteName += role.name
-            if (role.color) channelUpdateEvent.embeds[0].color = role.color
-          }
-          const field = {
-            name: overwriteName,
-            value: ''
-          }
-          const fields = [{ name: overwriteName, value: '' }]
-          let counter = 0
-          differentPerms.forEach(perm => { // This is black magic, but tl;dr it determines whether a perm was set to grant/deny/inherit
-            if (fields[counter].value.length >= 950) {
-              counter++
-              fields.push({
-                name: `${overwriteName} continued`,
-                value: ''
-              })
-            }
-            if (newOverwrite.json.hasOwnProperty(perm) && oldOverwrite.json.hasOwnProperty(perm)) {
-              if (newOverwrite.json[perm] === true && oldOverwrite.json[perm] === false) {
-                fields[counter].value += `\n${canUseExternal(channel.guild) ? '<:onswitch:827651433750855710>' : 'ALLOW'} ${perm}`
-              } else if (newOverwrite.json[perm] === false && oldOverwrite.json[perm] === true) {
-                fields[counter].value += `\n${canUseExternal(channel.guild) ? '<:offswitch:827651237293981736>' : 'DENY'} ${perm}`
-              }
-            } else if (newOverwrite.json.hasOwnProperty(perm) && !oldOverwrite.json.hasOwnProperty(perm)) {
-              if (newOverwrite.json[perm]) {
-                fields[counter].value += `\n${canUseExternal(channel.guild) ? '<:onswitch:827651433750855710>' : 'ALLOW'} ${perm}`
-              } else {
-                fields[counter].value += `\n${canUseExternal(channel.guild) ? '<:offswitch:827651237293981736>' : 'DENY'} ${perm}`
-              }
-            } else if (!newOverwrite.json.hasOwnProperty(perm) && oldOverwrite.json.hasOwnProperty(perm)) {
-              fields[counter].value += `\n⚖️ neutral/inherit ${perm}`
-            }
-          })
-          for (let i = 0; i < fields.length; i++) {
-            if (fields[i].value) {
-              if (newOverwrite.type === 1) {
-                fields[i].name = `<@${newOverwrite.id}>` + field.value
-              }
-              channelUpdateEvent.embeds[0].fields.push(fields[i])
-            }
-          }
-        })
-      }
-    }
-
-    if (channelUpdateEvent.embeds[0].fields.length === 1) { // if there is no change detected
-      return
-    }
-
-    if (log && user) {
-      channelUpdateEvent.embeds[0].author.name = `${user.username}#${user.discriminator}`
-      channelUpdateEvent.embeds[0].author.icon_url = user.avatarURL
-      if (channel.type === 13) {
-        channelUpdateEvent.embeds[0].description = `Stage Channel **${channel.name}** was ${channel.topic === null ? 'closed' : 'opened'}`
-      }
-      channelUpdateEvent.embeds[0].fields.push({ name: 'ID', value: `\`\`\`ini\nUser = ${user.id}\nChannel = ${channel.id}\`\`\`` })
-      await send(channelUpdateEvent)
-    } else {
-      channelUpdateEvent.embeds[0].fields.push({
-        name: 'ID',
-        value: `\`\`\`ini\nUser = Unknown, no audit log entry\nChannel = ${channel.id}\`\`\``
-      })
-      await send(channelUpdateEvent)
-    }
-  }
-}
-
-function toTitleCase (str) {
-  return str.replace(/_/g, ' ').replace(/\w\S*/g, function (txt) { return txt.charAt(0).toUpperCase() + txt.substr(1).toLowerCase() })
-}
-
-function getDifference (array1, array2) {
-  return array1.filter(i => {
-    return array2.indexOf(i) < 0
-  })
-}
-
-function transformAuditLogEntry (nameOfKey, before, after) {
-  switch (nameOfKey) {
-    case 'nsfw': {
-      return { before: before ? 'enabled' : 'disabled', after: after ? 'enabled' : 'disabled' }
-    }
-    case 'topic': {
-      return { before: before ? escape(before.replace(/~/g, '\\~'), ['angle brackets']) : '<no topic set>', after: after ? escape(after.replace(/~/g, '\\~'), ['angle brackets']) : '<no topic set>' }
-    }
-    case 'rate_limit_per_user': {
-      return { before: `${before} second(s)`, after: `${after} seconds` }
-    }
-    case 'name': {
-      return { before, after }
-    }
-    case 'type': {
-      return { before: CHANNEL_TYPE_MAP[before], after: CHANNEL_TYPE_MAP[after] }
-    }
-    case 'bitrate': {
-      return { before: `${parseInt(before) / 1000}kbps`, after: `${parseInt(after) / 1000}kbps` }
-    }
-    case 'rtc_region': {
-      return { before: before || 'Automatic', after: after || 'Automatic' }
-    }
-    case 'video_quality_mode': {
-      return { before: before === 1 ? 'Automatic' : '720p', after: after === 1 ? 'Automatic' : '720p' }
-    }
-    case 'user_limit': {
-      return { before: before !== 0 ? before : 'unrestricted', after: after !== 0 ? after : 'unrestricted' }
-    }
-    default: {
-      return { before: '<unknown>', after: '<unknown>' }
-    }
+  on: Events.ChannelUpdate,
+  guildId: (oldChannel, newChannel) => newChannel.guild?.id,
+  settingsName: 'channelUpdate',
+  createHandler,
+  RETRY_MS,
+  handle: (...args) => {
+    handler ??= createHandler({ client: global.bot, send: require('../modules/webhooksender'), logger: global.logger })
+    return handler(...args)
   }
 }
