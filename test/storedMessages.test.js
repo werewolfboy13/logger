@@ -38,6 +38,7 @@ test('take() returns the stored messages oldest first, the buffer\'s copy winnin
   await batcher.addItem(row('3', 3000))
   await batcher.addItem(row('5', 0))
   const found = await store.take(['1', '2', '3', '4'])
+  await store.settled()
   assert.deepEqual(found.map(m => m.id), ['2', '3', '1'])
   assert.equal(found[2].content, 'text 1')
   assert.equal(batcher.getMessage('1'), undefined)
@@ -51,6 +52,7 @@ test('when the server does not log them, nothing is read, but they are still rem
   const { store, batcher, deleted } = setup({ read: async ids => { reads.push(ids); return [] } })
   await batcher.addItem(row('1'))
   assert.deepEqual(await store.take(['1', 'never-seen'], async () => false), [])
+  await store.settled()
   assert.deepEqual(reads, [])
   assert.equal(batcher.getMessage('1'), undefined)
   assert.deepEqual(deleted, [['1', 'never-seen']])
@@ -80,6 +82,7 @@ test('when reading Postgres fails, buffered messages are still forgotten and del
   assert.deepEqual(found.map(m => m.id), ['1', '2'])
   assert.match(warnings[0], /Reading 3 deleted message/)
   await batcher.flush() // Postgres is back
+  await store.settled()
   assert.deepEqual(inserts, [])
   assert.deepEqual(deleted, [['1', '2', '3']])
 })
@@ -90,6 +93,7 @@ test('when wanted() fails (settings could not load), they are still forgotten an
   await batcher.addItem(row('1'))
   await assert.rejects(store.take(['1'], async () => { throw new Error('settings down') }), /settings down/)
   await batcher.flush()
+  await store.settled()
   assert.deepEqual(inserts, [])
   assert.deepEqual(deleted, [['1']])
 })
@@ -106,6 +110,7 @@ test('a deleted message inside a write that fails is not put back into the buffe
   release() // the write fails and puts row 1 back
   const found = await taking
   await writing
+  await store.settled()
   assert.equal(found[0].content, 'text 1', 'a message in a running write is still found')
   assert.equal(batcher.getMessage('1'), undefined)
   assert.deepEqual(deleted, [['1']])
@@ -125,6 +130,7 @@ test('Postgres is cleared only after running writes finish, so a late insert is 
   release()
   await taking
   await writing
+  await store.settled()
   assert.deepEqual(order, ['insert', 'delete'])
 })
 
@@ -149,6 +155,7 @@ test('a forgotten message put back by a failed write is not stored by the flush 
   await taking
   await writing
   await batcher.flush()
+  await store.settled()
   assert.deepEqual(deleted, [['1']])
   for (const sql of inserts) assert.doesNotMatch(sql, /'1'/)
 })
@@ -157,6 +164,7 @@ test('a failed DELETE does not stop the result, and is retried later until it wo
   let failing = true
   const { store, deleted, warnings } = setup({ dbRows: [{ id: '1', content: 'x', ts: 0 }], remove: async () => { if (failing) throw new Error('db down') } })
   assert.equal((await store.take(['1'])).length, 1)
+  await store.settled()
   assert.deepEqual(deleted, [])
   assert.equal(store.pendingDeletes(), 1)
   assert.match(warnings[0], /will retry/)
@@ -175,6 +183,7 @@ test('close() waits for removals still running, then retries failed DELETEs', as
   let failing = true
   const { store, deleted } = setup({ remove: async ids => { if (ids[0] === 'a' && failing) throw new Error('down') } })
   await store.take(['a'])
+  await store.settled()
   failing = false
   const taking = store.take(['b'], () => new Promise(resolve => { release = resolve }))
   let closed = false
@@ -205,7 +214,7 @@ test('the bot\'s store is wired to the real read and delete functions', () => {
   delete require.cache[file]
   try {
     const store = require(file).botMessageStore()
-    return Promise.all([store.find('x'), store.take(['y'])]).then(() => {
+    return Promise.all([store.find('x'), store.take(['y'])]).then(() => store.settled()).then(() => {
       assert.deepEqual(calls, [['one', 'x'], ['forget', ['y']], ['many', ['y']], ['delete', ['y']]])
     })
   } finally {
@@ -222,6 +231,89 @@ test('a buffered row that does not decrypt is still forgotten and deleted', asyn
   let taking
   assert.doesNotThrow(() => { taking = store.take(['1']) })
   assert.deepEqual(await taking, [])
+  await store.settled()
   assert.equal(batcher.size(), 0)
   assert.deepEqual(deleted, [['1']])
+})
+
+test('the result does not wait for the DELETE, which close() still waits for', async () => {
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  const steps = []
+  const { store } = setup({ dbRows: [{ id: '1', content: 'x', ts: 0 }], remove: async () => { await gate; steps.push('deleted') } })
+  let result = null
+  store.take(['1']).then(found => { result = found })
+  for (let i = 0; i < 5; i++) await tick()
+  assert.equal(result?.length, 1, 'the log has its text while the DELETE still runs')
+  const closing = store.close().then(() => steps.push('closed'))
+  await tick()
+  assert.deepEqual(steps, [])
+  release()
+  await closing
+  assert.deepEqual(steps, ['deleted', 'closed'])
+})
+
+test('the DELETE runs only after the read, also when wanted() fails', async () => {
+  const steps = []
+  const { store } = setup({
+    read: async () => { await tick(); steps.push('read'); return [] },
+    remove: async () => steps.push('delete')
+  })
+  await store.take(['1'])
+  await store.settled()
+  await assert.rejects(store.take(['2'], async () => { await tick(); steps.push('wanted failed'); throw new Error('settings down') }), /settings down/)
+  await store.settled()
+  assert.deepEqual(steps, ['read', 'delete', 'wanted failed', 'delete'])
+})
+
+// A store with nothing buffered or stored, over this DELETE.
+function bareStore (deleteMessages, options = {}) {
+  return createMessageStore({
+    batcher: { getMessage: () => undefined, forget () {}, settled: async () => {} },
+    getMessageById: async () => null,
+    getMessagesByIds: async () => [],
+    deleteMessages,
+    logger: { warn () {} },
+    ...options
+  })
+}
+
+test('failed DELETEs are retried in chunks, stopping at the first chunk that fails', async () => {
+  const batches = []
+  let working = 0 // how many more statements work before the database is down
+  const store = bareStore(async ids => { batches.push(ids); if (working-- <= 0) throw new Error('down') }, { retryChunk: 2 })
+  await store.take(['a', 'b', 'c', 'd', 'e'])
+  await store.settled()
+  assert.equal(store.pendingDeletes(), 5)
+  batches.length = 0
+  working = 2 // back for two statements, then down again
+  await store.retryDeletes()
+  assert.deepEqual(batches, [['a', 'b'], ['c', 'd'], ['e']])
+  assert.equal(store.pendingDeletes(), 1)
+  await store.take(['f', 'g', 'h', 'i'])
+  await store.settled()
+  batches.length = 0
+  await store.retryDeletes() // the first chunk fails: no more statements this time
+  assert.deepEqual(batches, [['e', 'f']])
+  assert.equal(store.pendingDeletes(), 5)
+})
+
+test('at most maxPendingDeletes failed DELETEs are kept; the oldest are dropped, with a warning', async () => {
+  const warnings = []
+  const batches = []
+  let down = true
+  const store = bareStore(async ids => { batches.push(ids); if (down) throw new Error('down') }, { maxPendingDeletes: 3, logger: { warn: m => warnings.push(m) } })
+  await store.take(['a', 'b'])
+  await store.settled()
+  assert.equal(store.pendingDeletes(), 2)
+  assert.ok(!warnings.some(w => /will not be retried/.test(w)))
+  await store.take(['c', 'd', 'e'])
+  await store.settled()
+  assert.equal(store.pendingDeletes(), 3)
+  assert.ok(warnings.includes('2 deleted message(s) will not be retried (more than 3 DELETEs failed); they may stay in storage'), warnings.join('\n'))
+  down = false
+  batches.length = 0
+  await store.retryDeletes()
+  assert.deepEqual(batches, [['c', 'd', 'e']], 'the newest are kept')
+  assert.equal(store.pendingDeletes(), 0)
 })
