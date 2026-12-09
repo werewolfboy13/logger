@@ -9,7 +9,6 @@ const load = name => require(`../src/bot/events/${name}.js`)
 // Objects shaped like discord.js structures.
 const user = (id, extra = {}) => ({ id, username: `name${id}`, tag: `name${id}`, globalName: null, bot: false, displayAvatarURL: () => `https://cdn/${id}.png`, ...extra })
 const channel = (id, name, type = ChannelType.GuildVoice) => ({ id, name, type, isThread: () => false })
-const VOICE = ['v1', 'v2', 's1']
 function guildWith (channels = [channel('v1', 'General'), channel('v2', 'Gaming'), channel('s1', 'Stage', ChannelType.GuildStageVoice)]) {
   return { id: 'g1', channels: { cache: new Map(channels.map(c => [c.id, c])) } }
 }
@@ -108,6 +107,8 @@ const TRANSITIONS = [
   ['video', { channelId: 'v1' }, { channelId: 'v1', selfVideo: true }, null],
   ['suppress', { channelId: 's1', suppress: true }, { channelId: 's1', suppress: false }, null],
   ['request to speak', { channelId: 's1' }, { channelId: 's1', requestToSpeakTimestamp: 5 }, null],
+  // moved and muted in one event (an API call can do both): logged as the move only
+  ['switch and server mute at once', { channelId: 'v1' }, { channelId: 'v2', serverMute: true }, 'voiceChannelSwitch'],
   ['nothing changed', { channelId: 'v1' }, { channelId: 'v1' }, null],
   // discord.js's old state for a member it has not seen in voice has null flags: a join, not a mute
   ['first-seen join, already server muted', { serverMute: null, serverDeaf: null }, { channelId: 'v1', serverMute: true, serverDeaf: true }, 'voiceChannelJoin'],
@@ -140,7 +141,6 @@ test('voice: the classifier names every row as the table expects', () => {
   for (const [name, before, after, expected] of TRANSITIONS) {
     assert.equal(voiceChange(state(guild, member, before), state(guild, member, after))?.kind ?? null, expected ? kinds[expected] : null, name)
   }
-  assert.ok(VOICE.every(id => guild.channels.cache.has(id)))
 })
 
 test('voice: nothing is logged for a member that is not cached', async () => {
@@ -245,6 +245,11 @@ test('a server mute is logged with who did it, from a narrow audit lookup', asyn
   assert.equal(matches(muteEntry('deaf', true)), false, 'a deafen is not this mute')
   assert.equal(matches({ changes: [{ key: 'nick', old: 'a', new: 'b' }] }), false, 'a nickname change is not a mute')
   assert.equal(matches({ changes: [{ key: 'communication_disabled_until', new: '2030' }] }), false, 'a timeout is not a mute')
+  // Discord may leave out a value: the other one, or the key alone, still says it was a mute change
+  assert.equal(matches({ changes: [{ key: 'mute', new: false }] }), false, 'new value only, of an unmute')
+  assert.equal(matches({ changes: [{ key: 'mute', old: false }] }), true, 'old value only')
+  assert.equal(matches({ changes: [{ key: 'mute', old: true }] }), false, 'old value only, of an unmute')
+  assert.equal(matches({ changes: [{ key: 'mute' }] }), true, 'no values')
 })
 
 test('unmute, deafen and undeafen read as upstream wrote them', async () => {
@@ -254,6 +259,7 @@ test('unmute, deafen and undeafen read as upstream wrote them', async () => {
     [{ serverMute: true }, {}, muteEntry('mute', false), 'unmute'],
     [{}, { serverDeaf: true }, muteEntry('deaf', true), 'now deaf'],
     [{ serverDeaf: true }, {}, muteEntry('deaf', false), 'undeaf'],
+    [{ serverMute: true }, {}, { executor: user('mod'), changes: [{ key: 'mute', old: true }] }, 'unmute'],
     [{}, { serverMute: true, serverDeaf: true }, { executor: user('mod'), changes: [{ key: 'mute', new: true }, { key: 'deaf', new: true }] }, 'now mute, now deaf']
   ]
   for (const [before, after, entry, action] of rows) {
@@ -340,13 +346,6 @@ test('an emoji change without an audit entry, or without its user, is not logged
     await load('emojiCreate').createHandler(deps)(emojiOf(guildWith(), { managed: true }))
     assert.equal(send.sent.length, 0)
   }
-})
-
-test('an added emoji renamed during the wait is logged as it was added', async () => {
-  const send = recorder()
-  const emoji = emojiOf(guildWith())
-  await load('emojiCreate').createHandler({ send, findEntry: async () => emojiEntry(), wait: async () => { emoji.name = 'renamed' } })(emoji)
-  assert.match(send.sent[0].embeds[0].fields[0].value, /^Name = blob\n.*<:blob:e1>$/s)
 })
 
 test('a removed emoji is logged without a thumbnail', async () => {

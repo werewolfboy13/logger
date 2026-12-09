@@ -26,7 +26,7 @@ function createHandler ({ client, send, findEntry = findAuditEntry, now = Date.n
       targetId: userId,
       maxAgeMs: MAX_AGE_MS,
       since,
-      matches: e => e.changes?.some(c => (c.key === 'mute' && c.new === mute) || (c.key === 'deaf' && c.new === deaf))
+      matches: e => e.changes?.some(c => (c.key === 'mute' && changedTo(c, mute)) || (c.key === 'deaf' && changedTo(c, deaf)))
     }, logger)
     if (!entry) return
 
@@ -52,6 +52,15 @@ function createHandler ({ client, send, findEntry = findAuditEntry, now = Date.n
       }]
     })
   }
+}
+
+// Whether an audit change of a flag could be the change to `value` (null: that flag did not change).
+// Discord may leave out a value: then the other one decides, and with neither the key alone does.
+function changedTo (change, value) {
+  if (value === null) return false
+  if (change.new !== undefined) return change.new === value
+  if (change.old !== undefined) return change.old !== value
+  return true
 }
 
 let handler = null
