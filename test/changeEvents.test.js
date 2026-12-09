@@ -295,11 +295,14 @@ test('a topic change goes after the name, or into the description when long', as
   assert.match(send.sent[1].embeds[0].description, /\*\*__New topic__\*\*\n`b{600}`\n\n\*\*__Old topic__\*\*\n`a{600}`$/)
 })
 
-test('a channel update of only the position, or in an ignored channel, is not logged and fetches nothing', async () => {
+test('a channel update of only the position, one that shows the same, or in an ignored channel, is not logged and fetches nothing', async () => {
   const guild = guildWith()
   const send = recorder()
   const find = entries()
   await load('channelUpdate').createHandler({ client: clientWith(), send, findEntry: find, wait: noWait })(channelOf(guild, { rawPosition: 1 }), channelOf(guild, { rawPosition: 2 }))
+  await load('channelUpdate').createHandler({ client: clientWith(), send, findEntry: find, wait: noWait })(
+    channelOf(guild, { type: ChannelType.GuildVoice, videoQualityMode: null, rtcRegion: null, nsfw: undefined, topic: null }),
+    channelOf(guild, { type: ChannelType.GuildVoice, videoQualityMode: VideoQualityMode.Auto, rtcRegion: '', nsfw: false, topic: '  ' }))
   await load('channelUpdate').createHandler({ client: clientWith(settingsWith({ ignored: ['600'] })), send, findEntry: find, wait: noWait })(channelOf(guild, { name: 'a' }), channelOf(guild, { name: 'b' }))
   assert.equal(send.sent.length, 0)
   assert.equal(find.calls.length, 0)
@@ -319,6 +322,31 @@ test('a changed overwrite lists each permission as allowed, denied or inherited,
   assert.equal(matches({ action: AuditLogEvent.ChannelOverwriteUpdate, extra: { id: 'r1' } }), true)
   assert.equal(matches({ action: AuditLogEvent.ChannelOverwriteUpdate, extra: { id: 'r2' } }), false)
   assert.equal(matches({ action: AuditLogEvent.ChannelOverwriteCreate, extra: { id: 'r1' } }), false)
+})
+
+test('a long list of changed permissions continues in a second field, as upstream', async () => {
+  const guild = guildWith({ roles: [role('r1', 'Mods')] })
+  const everything = Object.values(P).reduce((a, b) => a | b, 0n)
+  const send = recorder()
+  await load('channelUpdate').createHandler({ client: clientWith(), send, findEntry: entries({ executor: user('mod') }), wait: noWait })(
+    channelOf(guild, { overwrites: [overwrite('r1', OverwriteType.Role, everything)] }),
+    channelOf(guild, { overwrites: [overwrite('r1', OverwriteType.Role, 0n, everything)] }))
+  const fields = send.sent[0].embeds[0].fields
+  assert.deepEqual(fields.map(f => f.name), ['Creation date', 'role Mods', 'role Mods continued', 'ID'])
+  assert.ok(fields[1].value.length <= 1000 && fields[2].value.length <= 1000)
+  const lines = (fields[1].value + fields[2].value).split('\n').filter(Boolean)
+  assert.equal(lines.length, 52, 'every permission once (two names share a bit)')
+  assert.ok(lines.every(l => l.startsWith('DENY ')))
+})
+
+test('fitFields keeps an embed within 6,000 characters, saying how many fields it left out', () => {
+  const { fitFields } = require('../src/bot/utils/embeds')
+  const fields = Array.from({ length: 10 }, (_, i) => ({ name: `f${i}`, value: 'x'.repeat(998) }))
+  const kept = fitFields(fields, { used: 500 })
+  assert.equal(kept.length, 6)
+  assert.deepEqual(kept.at(-1), { name: 'Not shown', value: '5 more did not fit in this log' })
+  assert.ok(500 + kept.reduce((n, f) => n + f.name.length + f.value.length, 0) <= 6000)
+  assert.equal(fitFields(fields.slice(0, 3)).length, 3)
 })
 
 test('overwrite switches show as emojis when @everyone may use external emojis in the log channel', async () => {
@@ -422,8 +450,13 @@ test('a server update shows the changed settings with upstream texts, and matche
   assert.equal(opts.type, AuditLogEvent.GuildUpdate)
   assert.equal(opts.targetId, 'g1')
   assert.equal(opts.since, 9000)
-  assert.equal(opts.matches({ changes: [{ key: 'icon_hash' }] }), true)
-  assert.equal(opts.matches({ changes: [{ key: 'description' }] }), false)
+  // features has no audit-log key, so with it changed any entry matches
+  assert.equal(opts.matches({ changes: [{ key: 'description' }] }), true)
+
+  const again = entries({ executor: user('mod') })
+  await load('guildUpdate').createHandler({ send, findEntry: again, wait: noWait })(serverWith(), serverWith({ name: 'H', icon: 'abc' }))
+  assert.equal(again.calls[0].matches({ changes: [{ key: 'icon_hash' }] }), true)
+  assert.equal(again.calls[0].matches({ changes: [{ key: 'description' }] }), false)
 })
 
 test('a server update without an entry is not logged (as upstream), after a second look', async () => {
@@ -434,10 +467,11 @@ test('a server update without an entry is not logged (as upstream), after a seco
   assert.equal(send.sent.length, 0)
 })
 
-test('a server update Discord made itself (boost tier) is not logged and fetches nothing', async () => {
+test('a server update Discord made itself (boost tier), or that shows the same (widget null to false), is not logged and fetches nothing', async () => {
   const send = recorder()
   const find = entries()
   await load('guildUpdate').createHandler({ send, findEntry: find, wait: noWait })(serverWith(), serverWith({ premiumTier: 2, features: [] }))
+  await load('guildUpdate').createHandler({ send, findEntry: find, wait: noWait })(serverWith({ widgetEnabled: null }), serverWith({ widgetEnabled: false }))
   assert.equal(find.calls.length, 0)
   assert.equal(send.sent.length, 0)
 })

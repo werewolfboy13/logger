@@ -13,14 +13,16 @@ const MAX_AGE_MS = 3000
 const RETRY_MS = 3000
 
 // What is compared, in the order the fields are shown: [property, field name, audit-log change keys,
-// how a value is shown]. Changes with no audit-log key (managed) match any entry for the role.
+// how a value is shown]. Changes with no audit-log key (managed, and the emoji, which Discord's audit
+// log has no key for) match any entry for the role. Like upstream, the role's flags are not compared,
+// nor the second and third colours of a gradient role (only the main colour).
 const PROPS = [
   ['name', 'Name', ['name'], v => markdownEscape(v)],
-  ['color', 'Color', ['color', 'colors'], intToHex],
+  ['color', 'Color', ['color'], intToHex],
   ['hoist', 'Hoist', ['hoist'], String],
   ['mentionable', 'Mentionable', ['mentionable'], String],
   ['icon', 'Icon', ['icon_hash', 'icon'], v => v ?? 'None'],
-  ['unicodeEmoji', 'Unicode Emoji', ['unicode_emoji'], v => v ?? 'None'],
+  ['unicodeEmoji', 'Unicode Emoji', [], v => v ?? 'None'],
   ['managed', 'Managed', [], String]
 ]
 
@@ -37,7 +39,7 @@ function createHandler ({ send, findEntry = findAuditEntry, wait = ms => new Pro
     const since = now()
     const { guild } = role
 
-    const changed = PROPS.filter(([prop]) => state[prop] !== was[prop])
+    const changed = PROPS.filter(([prop, , , show]) => show(state[prop]) !== show(was[prop]))
     const fields = changed.map(([prop, name, , show]) => ({
       name,
       value: truncate(`Now: ${show(state[prop])}\nWas: ${show(was[prop])}`, 1000)

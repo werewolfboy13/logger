@@ -29,7 +29,9 @@ const link = url => url ? `[This](${url})` : 'None'
 
 // The settings compared, in upstream's order: [property, audit-log change keys, (now, was, guild) =>
 // field]. The field names and texts are upstream's. Upstream also showed the voice region, which
-// servers no longer have.
+// servers no longer have. Settings upstream did not show (banner, owner, vanity URL, system channel
+// flags, safety alerts channel, boost progress bar) are not compared either. Discord's audit log has no
+// key for features, so a features change matches any server-update entry.
 const PROPS = [
   ['systemChannelId', ['system_channel_id'], (a, b, g) => ({ name: 'Welcome Message Channel', value: nowWas(channel(g, a), channel(g, b)) })],
   ['afkTimeout', ['afk_timeout'], (a, b) => ({ name: 'AFK Timeout', value: nowWas(a ? a / 60 : 'None', b ? b / 60 : 'None', ' minutes') })],
@@ -39,7 +41,7 @@ const PROPS = [
   // Upstream showed the old icon as "Not Available"; discord.js keeps the old hash, so both are links.
   ['icon', ['icon_hash', 'icon'], (a, b, g) => ({ name: 'Icon', value: nowWas(link(cdn('icons', g, a)), link(cdn('icons', g, b))) })],
   // Upstream showed "Not Available" for both; here the lists.
-  ['features', ['features'], (a, b) => ({ name: 'Features ⚠ WARNING: This isn\'t changed very often!', value: nowWas(list(a), list(b)) })],
+  ['features', [], (a, b) => ({ name: 'Features ⚠ WARNING: This isn\'t changed very often!', value: nowWas(list(a), list(b)) })],
   ['splash', ['splash_hash', 'splash'], (a, b, g) => ({ name: 'Splash Image ⚠ WARNING: This isn\'t changed very often', value: nowWas(link(cdn('splashes', g, a)), link(cdn('splashes', g, b))) })],
   ['verificationLevel', ['verification_level'], a => ({ name: 'Verification Level', value: verificationLevels[a] ?? String(a) })],
   ['mfaLevel', ['mfa_level'], (a, b) => ({ name: 'MFA Level', value: nowWas(a === 1 ? 'Enabled' : 'Disabled', b === 1 ? 'Enabled' : 'Disabled') })],
@@ -67,19 +69,21 @@ function createHandler ({ send, findEntry = findAuditEntry, wait = ms => new Pro
     const state = stateOf(newGuild)
     const was = stateOf(oldGuild)
     const since = now()
-    const changed = PROPS.filter(([prop]) => prop === 'features' ? state.features.join() !== was.features.join() : state[prop] !== was[prop])
+    // A setting counts as changed when it shows differently (null and false both show "Disabled").
+    const changed = PROPS.filter(([prop, , field]) => field(state[prop], was[prop], newGuild).value !== field(was[prop], was[prop], newGuild).value)
     if (!changed.length) return
     const fields = changed.map(([prop, , field]) => field(state[prop], was[prop], newGuild))
 
     // The entry for this change: one of its keys is one that changed here, so two settings changed
     // moments apart are each credited to their own entry.
     const keys = new Set(changed.flatMap(([, k]) => k))
+    const anyEntry = changed.some(([, k]) => !k.length)
     const look = () => findEntry(newGuild, {
       type: AuditLogEvent.GuildUpdate,
       targetId: newGuild.id,
       maxAgeMs: MAX_AGE_MS,
       since,
-      matches: e => (e.changes ?? []).some(c => keys.has(c.key))
+      matches: e => anyEntry || (e.changes ?? []).some(c => keys.has(c.key))
     }, logger)
     let entry = await look()
     if (!entry) {

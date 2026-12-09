@@ -175,13 +175,14 @@ test('channels: real create and delete, with role overwrites and the position', 
   assert.equal(fields.Mods, 'Type: role\nPermissions: View Channels, Connect')
 })
 
-test('server: a real guild update is diffed from the old clone; widgetEnabled stays null when not sent', async () => {
+test('server: a real guild update is diffed from the old clone; widgetEnabled null to false is no change', async () => {
   const { client, guild } = setup()
-  const [oldGuild, newGuild] = emitted(client, Events.GuildUpdate, () => client.actions.GuildUpdate.handle({ id: '100', name: 'New', afk_timeout: 900, features: ['COMMUNITY'] }))
+  const [oldGuild, newGuild] = emitted(client, Events.GuildUpdate, () => client.actions.GuildUpdate.handle({ id: '100', name: 'New', afk_timeout: 900, features: ['COMMUNITY'], widget_enabled: false }))
   assert.equal(newGuild, guild)
   assert.equal(oldGuild.name, 'G')
+  // the guild create payload had no widget_enabled; this update has it: null to false, shown the same
   assert.equal(oldGuild.widgetEnabled, null)
-  assert.equal(newGuild.widgetEnabled, null)
+  assert.equal(newGuild.widgetEnabled, false)
   const page = auditPage(guild, { action_type: AuditLogEvent.GuildUpdate, target_id: '100', changes: [{ key: 'name', old_value: 'G', new_value: 'New' }] })
   assert.equal(page.entries.first().targetId, '100')
   guild.fetchAuditLogs = async () => page

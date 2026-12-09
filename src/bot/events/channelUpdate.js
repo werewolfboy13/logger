@@ -75,7 +75,8 @@ function createHandler ({ client, send, findEntry = findAuditEntry, wait = ms =>
       description: `${CHANNEL_TYPE_MAP[state.type] ?? 'unsupported channel'} <#${newChannel.id}> was updated (${truncate(escape(state.name ?? ''), 200)})`,
       fields: [{ name: 'Creation date', value: `<t:${Math.round(newChannel.createdTimestamp / 1000)}:F>`, inline: true }]
     }
-    const changedProps = PROPS.filter(([prop]) => state[prop] !== was[prop])
+    // A setting counts as changed when it shows differently (no region and '' both show "Automatic").
+    const changedProps = PROPS.filter(([prop, , , show]) => show(state[prop]) !== show(was[prop]))
     const shown = changedProps.map(([prop, name, , show]) => ({ name, value: truncate(`Now: ${show(state[prop])}\nWas: ${show(was[prop])}`, 1000) }))
     // A topic goes after the name; long ones go in the description, as upstream.
     const topic = topicChange(state.topic, was.topic)
