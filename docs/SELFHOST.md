@@ -174,7 +174,7 @@ readable only by you from the start, since it holds every server's settings. The
 a temporary `.part` file, checked in full, and only then saved under its final name:
 
 ```bash
-(umask 077 && f=logger-$(date +%F-%H%M%S).dump && p= && if [ ! -e "$f" ] && p=$(mktemp "$f.part.XXXXXX") && docker compose exec -T postgres pg_dump -U logger -d logger -Fc > "$p" && \
+(umask 077 && f=logger-$(date +%F-%H%M%S).dump && p= && if [ ! -e "$f" ] && p=$(mktemp "$f.part.XXXXXX") && docker compose exec -T postgres pg_dump -U logger -d logger -Fc >| "$p" && \
   docker compose exec -T postgres pg_restore -f - < "$p" > /dev/null && sync && ln -- "$p" "$f"; then rm -f -- "$p"; echo "Dump OK: $f"; else [ -z "$p" ] || rm -f -- "$p"; echo "Backup failed, nothing kept"; false; fi)
 ```
 
@@ -182,7 +182,8 @@ Only count a run that printed `Dump OK` and a file name. A failed run prints
 `Backup failed, nothing kept` and removes its temporary file. If two runs start in the same second,
 one of them fails this way: run it again. A run you interrupt (Ctrl-C, a closed terminal) can leave
 a temporary `logger-*.dump.part.*` file behind: delete it. The final step needs a disk that supports
-hard links, as normal Linux, macOS and Windows (NTFS) disks do. The `.dump` files made by this
+hard links, as normal Linux, macOS and Windows (NTFS) disks do. USB drives formatted exFAT or FAT32,
+and some network shares, don't: back up on the main disk and copy the file across. The `.dump` files made by this
 guide's commands are complete, checked backups.
 
 Keep a copy of `AES_KEY` with the backups: the stored messages in them can't be read without it.
@@ -224,9 +225,9 @@ use `logger` as the Postgres user and database; put yours in if you changed `PGU
 
    ```bash
    docker compose stop logger
-   (umask 077 && docker compose exec -T postgres pg_dump -U logger -d logger -Fc > logger-switch.dump.part && \
+   (umask 077 && docker compose exec -T postgres pg_dump -U logger -d logger -Fc >| logger-switch.dump.part && \
      docker compose exec -T postgres pg_restore -f - < logger-switch.dump.part > /dev/null && sync && \
-     mv -- logger-switch.dump.part logger-switch.dump) && echo "Dump OK"
+     mv -f -- logger-switch.dump.part logger-switch.dump) && echo "Dump OK"
    ```
 
    Go on only when it prints `Dump OK`. If it doesn't, nothing has changed yet, and an earlier
@@ -365,9 +366,9 @@ Windows doesn't need it.
    ```bash
    docker compose stop loggerbot
    docker compose up -d --wait postgres
-   (umask 077 && docker compose exec -T postgres pg_dump -U YOUR_PGUSER -d YOUR_PGDATABASE -Fc > logger.dump.part && \
+   (umask 077 && docker compose exec -T postgres pg_dump -U YOUR_PGUSER -d YOUR_PGDATABASE -Fc >| logger.dump.part && \
      docker compose exec -T postgres pg_restore -f - < logger.dump.part > /dev/null && sync && \
-     mv -- logger.dump.part logger.dump) && echo "Dump OK"
+     mv -f -- logger.dump.part logger.dump) && echo "Dump OK"
    ```
 
    Go on only when it prints `Dump OK`. The check reads the whole dump, so a cut-off file fails it
