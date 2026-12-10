@@ -900,3 +900,129 @@ test('a managed role that is not a bot\'s (booster, integration) is not shown as
     assert.match(fieldsOf(send.sent.at(-1)).ID, /Perpetrator = Unknown/)
   }
 })
+
+// review round 5
+
+test('a role update holds every setting it shows unchanged against any entry, by value', async () => {
+  const guild = guildWith()
+  const find = entries({ executor: user('mod') })
+  await load('guildRoleUpdate').createHandler({ send: recorder(), findEntry: find, wait: noWait })(
+    role('r1', 'A', { guild, rawPosition: 2, flags: { bitfield: 0 }, permissions: bits(P.SendMessages) }), role('r1', 'B', { guild, rawPosition: 2, flags: { bitfield: 0 }, permissions: bits(P.SendMessages) }))
+  const { matches } = find.calls[0]
+  const name = { key: 'name', old: 'A', new: 'B' }
+  assert.equal(matches({ changes: [name] }), true)
+  for (const [held, noOp] of [
+    [{ key: 'hoist', old: false, new: true }, { key: 'hoist', old: false, new: false }],
+    [{ key: 'hoist', new: true }, { key: 'hoist', new: false }],
+    [{ key: 'color', old: 0, new: 255 }, { key: 'color', old: 0, new: 0 }],
+    [{ key: 'permissions', old: String(P.SendMessages), new: String(P.SendMessages | P.KickMembers) }, { key: 'permissions', old: String(P.SendMessages), new: String(P.SendMessages) }],
+    [{ key: 'permissions', old: '0', new: String(P.SendMessages) }, { key: 'permissions', new: String(P.SendMessages) }],
+    [{ key: 'position', old: 1, new: 2 }, { key: 'position', old: 2, new: 2 }],
+    [{ key: 'flags', old: 0, new: 1 }, { key: 'flags', old: 0, new: 0 }],
+    [{ key: 'unicode_emoji', new: '🔥' }, { key: 'unicode_emoji', old: null, new: null }]
+  ]) {
+    assert.equal(matches({ changes: [name, held] }), false, `${JSON.stringify(held)} changes a setting that did not change`)
+    assert.equal(matches({ changes: [name, noOp] }), true, `${JSON.stringify(noOp)} is a no-op`)
+  }
+})
+
+test('a channel update holds every setting it shows unchanged against any entry, but the video quality', async () => {
+  const guild = guildWith()
+  const find = entries({ executor: user('mod') })
+  await load('channelUpdate').createHandler({ client: clientWith(), send: recorder(), findEntry: find, wait: noWait })(
+    channelOf(guild, { videoQualityMode: VideoQualityMode.Full, topic: 'old' }), channelOf(guild, { name: 'b', videoQualityMode: VideoQualityMode.Full, topic: 'old' }))
+  const matches = e => find.calls[0].matches({ action: AuditLogEvent.ChannelUpdate, ...e })
+  const name = { key: 'name', old: 'general', new: 'b' }
+  assert.equal(matches({ changes: [name, { key: 'nsfw', old: false, new: true }] }), false)
+  assert.equal(matches({ changes: [name, { key: 'nsfw', old: false, new: false }] }), true)
+  assert.equal(matches({ changes: [name, { key: 'rate_limit_per_user', new: 10 }] }), false)
+  assert.equal(matches({ changes: [name, { key: 'rate_limit_per_user', old: 0, new: 0 }] }), true)
+  assert.equal(matches({ changes: [name, { key: 'topic', old: 'old', new: 'new' }] }), false)
+  assert.equal(matches({ changes: [name, { key: 'topic', old: 'old', new: 'old' }] }), true)
+  // after a reset to automatic, the bot's copy can still say 720p
+  assert.equal(matches({ changes: [name, { key: 'video_quality_mode', old: 2, new: 1 }] }), true, 'not held')
+})
+
+test('a server update holds every setting it shows unchanged against any entry, by value, the widget only when known', async () => {
+  const find = entries()
+  await load('guildUpdate').createHandler({ send: recorder(), findEntry: find, wait: noWait })(
+    serverWith({ banner: 'b0', widgetEnabled: null }), serverWith({ name: 'H', banner: 'b0', widgetEnabled: null }))
+  const { matches } = find.calls[0]
+  const name = { key: 'name', old: 'G', new: 'H' }
+  assert.equal(matches({ changes: [name, { key: 'afk_timeout', old: 300, new: 900 }] }), false)
+  assert.equal(matches({ changes: [name, { key: 'afk_timeout', old: 300, new: 300 }] }), true)
+  assert.equal(matches({ changes: [name, { key: 'banner_hash', old: 'b0', new: 'b1' }] }), false)
+  assert.equal(matches({ changes: [name, { key: 'banner_hash', old: 'b0', new: 'b0' }] }), true)
+  assert.equal(matches({ changes: [name, { key: 'features', old: [], new: ['COMMUNITY'] }] }), false)
+  assert.equal(matches({ changes: [name, { key: 'features', old: ['NEWS'], new: ['NEWS'] }] }), true, 'adds and removes nothing')
+  assert.equal(matches({ changes: [name, { key: 'widget_enabled', old: false, new: true }] }), true, 'not known')
+})
+
+test('a features entry is matched by what it added and removed, not by its lists', async () => {
+  const find = entries()
+  await load('guildUpdate').createHandler({ send: recorder(), findEntry: find, wait: noWait })(
+    serverWith({ features: ['BANNER', 'NEWS'] }), serverWith({ features: ['BANNER', 'COMMUNITY'] }))
+  const { matches } = find.calls[0]
+  const features = (old, now) => ({ changes: [{ key: 'features', ...(old ? { old } : {}), new: now }] })
+  assert.equal(matches(features(['NEWS'], ['COMMUNITY'])), true, 'without the boost perks')
+  assert.equal(matches(features(['BANNER', 'NEWS'], ['COMMUNITY', 'BANNER'])), true)
+  assert.equal(matches(features(['NEWS'], ['NEWS', 'COMMUNITY'])), false, 'NEWS not removed')
+  assert.equal(matches(features([], ['COMMUNITY'])), false, 'NEWS not removed')
+  assert.equal(matches(features(['NEWS'], ['COMMUNITY', 'DISCOVERABLE'])), false, 'another feature added')
+  assert.equal(matches(features(['NEWS', 'COMMUNITY'], ['NEWS'])), false, 'the opposite change')
+  assert.equal(matches(features(null, ['COMMUNITY'])), true, 'no old list: the new one has the added and none of the removed')
+  assert.equal(matches(features(null, ['COMMUNITY', 'NEWS'])), false, 'no old list, NEWS still in')
+  assert.equal(matches(features(null, [])), false, 'no old list, COMMUNITY missing')
+  assert.equal(matches({ changes: [{ key: 'features', old: ['NEWS'] }] }), false, 'no new list: none')
+})
+
+test('a permission entry is compared on the bits that changed: the bot\'s copy of the others may be stale', async () => {
+  const guild = guildWith()
+  const find = entries({ executor: user('mod') })
+  // the bot's copy lacks Pin Messages, which Discord added on its side; a moderator then grants Ban Members
+  await load('guildRoleUpdate').createHandler({ send: recorder(), findEntry: find, wait: noWait })(
+    role('r1', 'A', { guild, permissions: bits(P.ManageMessages) }), role('r1', 'A', { guild, permissions: bits(P.ManageMessages | P.PinMessages | P.BanMembers) }))
+  const { matches } = find.calls[0]
+  const perms = (old, now) => ({ changes: [{ key: 'permissions', old: String(old), new: String(now) }] })
+  const now = P.ManageMessages | P.PinMessages | P.BanMembers
+  assert.equal(matches(perms(P.ManageMessages | P.PinMessages, now)), true, 'the stale bit is not changed by the entry')
+  assert.equal(matches(perms(P.ManageMessages, now)), true)
+  assert.equal(matches(perms(P.ManageMessages | P.PinMessages | P.KickMembers, now)), false, 'it changes a bit that did not change here')
+  assert.equal(matches(perms(now, now)), false, 'it changes nothing')
+  assert.equal(matches(perms(P.ManageMessages, now | P.KickMembers)), false, 'its new value is not this one')
+  assert.equal(matches({ changes: [{ key: 'permissions', old: 'x', new: String(now) }] }), false, 'not a bit field')
+})
+
+test('an overwrite update entry is compared on the bits that changed; a side that did not change must be a no-op', async () => {
+  const guild = guildWith({ roles: [role('r1', 'Mods')] })
+  const before = channelOf(guild, { overwrites: [overwrite('r1', OverwriteType.Role, P.ManageMessages, P.SendMessages)] })
+  const after = channelOf(guild, { overwrites: [overwrite('r1', OverwriteType.Role, P.ManageMessages | P.PinMessages | P.AttachFiles, P.SendMessages)] })
+  const find = entries({ executor: user('mod') })
+  await load('channelUpdate').createHandler({ client: clientWith(), send: recorder(), findEntry: find, wait: noWait })(before, after)
+  const update = changes => ({ action: AuditLogEvent.ChannelOverwriteUpdate, extra: { id: 'r1' }, changes })
+  const { matches } = find.calls[0]
+  const now = String(P.ManageMessages | P.PinMessages | P.AttachFiles)
+  assert.equal(matches(update([{ key: 'allow', old: String(P.ManageMessages | P.PinMessages), new: now }])), true, 'the stale bit is not changed by the entry')
+  assert.equal(matches(update([{ key: 'allow', old: String(P.ManageMessages | P.PinMessages | P.KickMembers), new: now }])), false, 'it changes a bit that did not change here')
+  assert.equal(matches(update([{ key: 'allow', old: now, new: now }])), false, 'it changes nothing')
+  const allow = { key: 'allow', old: String(P.ManageMessages), new: now }
+  assert.equal(matches(update([allow, { key: 'deny', old: String(P.SendMessages), new: String(P.SendMessages) }])), true, 'the deny listed as a no-op')
+  assert.equal(matches(update([allow, { key: 'deny', old: '0', new: String(P.SendMessages) }])), false, 'the deny did not change here')
+})
+
+test('a role colours entry may leave a colour the bot\'s copy has stale, but not change a colour that did not change', async () => {
+  const guild = guildWith()
+  const find = entries({ executor: user('mod') })
+  const gradient = (primary, secondary) => ({ color: primary, colors: { primaryColor: primary, secondaryColor: secondary, tertiaryColor: null } })
+  // the bot's copy has the second colour 0x111111; Discord had 0x222222
+  await load('guildRoleUpdate').createHandler({ send: recorder(), findEntry: find, wait: noWait })(
+    role('r1', 'A', { guild, ...gradient(0xff0000, 0x111111) }), role('r1', 'A', { guild, ...gradient(0x00ff00, 0x222222) }))
+  const colors = (primary, secondary, tertiary = null) => ({ primary_color: primary, secondary_color: secondary, tertiary_color: tertiary })
+  const { matches } = find.calls[0]
+  assert.equal(matches({ changes: [{ key: 'colors', old: colors(0xff0000, 0x222222), new: colors(0x00ff00, 0x222222) }] }), true, 'the second colour left as it is')
+  assert.equal(matches({ changes: [{ key: 'colors', old: colors(0xff0000, 0x111111), new: colors(0x00ff00, 0x222222) }] }), true)
+  assert.equal(matches({ changes: [{ key: 'colors', old: colors(0xff0000, 0x333333), new: colors(0x00ff00, 0x222222) }] }), false, 'the second colour from another value')
+  assert.equal(matches({ changes: [{ key: 'colors', old: colors(0xff0000, 0x222222, 0x444444), new: colors(0x00ff00, 0x222222) }] }), false, 'the third colour did not change here')
+  assert.equal(matches({ changes: [{ key: 'colors', new: colors(0x00ff00, 0x222222) }] }), true, 'no old colours')
+  assert.equal(matches({ changes: [{ key: 'colors', new: colors(0x00ff00, 0x333333) }] }), false, 'no old colours, another second colour than the role has')
+})

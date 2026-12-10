@@ -1,6 +1,6 @@
 const { Events, AuditLogEvent } = require('discord.js')
 const markdownEscape = require('markdown-escape')
-const { findAuditEntry, changesFit, fitsSetting } = require('../utils/auditLog')
+const { findAuditEntry, changesFit, fitsSetting, fitsBits } = require('../utils/auditLog')
 const { getAuthorField, idField } = require('../utils/embeds')
 const { colorOf, intToHex } = require('../utils/changeLogs')
 const { permissionNames } = require('../utils/permissions')
@@ -15,11 +15,12 @@ const RETRY_MS = 3000
 // What is compared, in the order the fields are shown: [property, field name, audit-log change keys,
 // how a value is shown, optional keys]. The colour is matched under `color` or `colors` (see createHandler).
 // Changes with no audit-log key (managed, and the emoji, which Discord's audit log has no key for in
-// discord-api-types) match any entry for the role that does not change a setting that did not change,
-// but only when nothing with a key changed (no other setting, nor the permissions): an entry for such an
-// event has that key. Discord may still log the emoji as `unicode_emoji` (an optional key): an entry with
-// it must have the emoji as it is now. Like upstream, the role's flags, position and the second and
-// third colours of a gradient role are not shown, only held (see unchangedKeys).
+// discord-api-types) match any entry for the role, but only when nothing with a key changed (no other
+// setting, nor the permissions): an entry for such an event has that key. Discord may still log the
+// emoji as `unicode_emoji` (an optional key): an entry with it must have the emoji as it is now. Every
+// setting the event shows unchanged is held against any entry (see unchangedKeys). Like upstream, the
+// role's flags, position and the second and third colours of a gradient role are not shown, only
+// compared.
 const PROPS = [
   ['name', 'Name', ['name'], v => markdownEscape(v ?? '', ['angle brackets'])],
   ['color', 'Color', ['color', 'colors'], intToHex],
@@ -80,16 +81,15 @@ function createHandler ({ send, findEntry = findAuditEntry, wait = ms => new Pro
       }
       for (const k of opt) optional.add(k)
     }
-    // A `colors` change: its colours must be the role's now (and before, where it has them), and it must
-    // change a colour that changed here, so an edit of only the second colour does not fit a change of
-    // the main one. Without a change of the main colour it is optional, as the other colours are not
+    // A `colors` change must fit the colours (see colorsTest), and it must change a colour that changed
+    // here, so an edit of only the second colour does not fit a change of the main one. Without a change of the main colour it is optional, as the other colours are not
     // shown.
     const colorsChanged = COLORS.filter(([prop]) => state[prop] !== was[prop]).map(([prop]) => prop)
     if (colorsChanged.length) {
+      const test = colorsTest(state, was)
       fits.set('colors', c => {
         const [now, before] = [colorsOf(c.new), colorsOf(c.old)]
-        return COLORS.every(([prop]) => now[prop] === state[prop] && (!('old' in c) || before[prop] === was[prop])) &&
-          colorsChanged.some(prop => before[prop] !== now[prop])
+        return test(c) && colorsChanged.some(prop => before[prop] !== now[prop])
       })
       if (!colorsChanged.includes('color')) optional.add('colors')
     }
@@ -97,7 +97,7 @@ function createHandler ({ send, findEntry = findAuditEntry, wait = ms => new Pro
       fits.set('flags', fitsSetting({ now: state.flags, was: was.flags, read: v => Number(v ?? 0) }))
       optional.add('flags')
     }
-    if (state.permissions !== was.permissions) fits.set('permissions', fitsSetting({ now: String(state.permissions), was: String(was.permissions), read: v => String(v ?? '0') }))
+    if (state.permissions !== was.permissions) fits.set('permissions', fitsBits({ now: state.permissions, was: was.permissions }))
     const anyEntry = changed.every(([, , k]) => !k.length) && state.permissions === was.permissions
     const unchanged = unchangedKeys(state, was)
     const look = () => findEntry(guild, {
@@ -105,7 +105,7 @@ function createHandler ({ send, findEntry = findAuditEntry, wait = ms => new Pro
       targetId: role.id,
       maxAgeMs: MAX_AGE_MS,
       since,
-      matches: e => changesFit(e, fits, { optional, anyKey: anyEntry, unchanged })
+      matches: e => changesFit(e, fits, { unchanged, optional, anyKey: anyEntry })
     }, logger)
     let entry = await look()
     if (!entry) {
@@ -127,24 +127,33 @@ function createHandler ({ send, findEntry = findAuditEntry, wait = ms => new Pro
   }
 }
 
-// With a change that has no key, the settings with an audit-log key that the event shows unchanged
-// (shown or not): an entry changing one of them is not for this event (see changesFit). A `colors`
-// change counts when it changes one of the three colours; one that changes none (a no-op) does not.
+// The settings with an audit-log key that the event shows unchanged (shown or not), each with a test of
+// whether a change of that key leaves it as it is: an entry changing one of them is not for this event,
+// but one that lists it from its value to the same value (a no-op) may be (see changesFit).
 function unchangedKeys (state, was) {
   const unchanged = new Map()
-  for (const [prop, , ks, , opt = []] of PROPS) {
-    if (state[prop] === was[prop]) for (const k of [...ks, ...opt]) if (k !== 'colors') unchanged.set(k)
+  for (const [prop, , ks, show, opt = []] of PROPS) {
+    if (show(state[prop]) !== show(was[prop])) continue
+    const keeps = fitsSetting({ now: state[prop], was: was[prop], read: v => v ?? MISSING[prop] ?? null, same: (a, b) => show(a) === show(b) })
+    for (const k of [...ks, ...opt]) if (k !== 'colors') unchanged.set(k, keeps)
   }
-  if (COLORS.every(([prop]) => state[prop] === was[prop])) {
-    unchanged.set('colors', c => {
-      const [now, before] = [colorsOf(c.new), colorsOf(c.old)]
-      return COLORS.some(([prop]) => now[prop] !== before[prop])
-    })
-  }
-  if (state.flags === was.flags) unchanged.set('flags')
-  if (state.position === was.position) unchanged.set('position')
-  if (state.permissions === was.permissions) unchanged.set('permissions')
+  if (COLORS.every(([prop]) => state[prop] === was[prop])) unchanged.set('colors', colorsTest(state, was))
+  if (state.flags === was.flags) unchanged.set('flags', fitsSetting({ now: state.flags, was: was.flags, read: v => Number(v ?? 0) }))
+  if (state.position === was.position) unchanged.set('position', fitsSetting({ now: state.position, was: was.position, read: v => v ?? null }))
+  if (state.permissions === was.permissions) unchanged.set('permissions', fitsBits({ now: state.permissions, was: was.permissions }))
   return unchanged
+}
+
+// A test of a `colors` change: its colours must be the role's now, and each colour it changes (where it
+// has old colours) must be one that changed here, from the colour the role had. A colour it leaves as
+// it is need not be what the bot's copy had, as for the permissions (see fitsBits): that copy may be
+// stale. With no colour changed here, it is the test for colours held unchanged.
+function colorsTest (state, was) {
+  return c => {
+    const [now, before] = [colorsOf(c.new), colorsOf(c.old)]
+    return COLORS.every(([prop]) => now[prop] === state[prop] &&
+      (!('old' in c) || before[prop] === now[prop] || (state[prop] !== was[prop] && before[prop] === was[prop])))
+  }
 }
 
 function stateOf (role) {

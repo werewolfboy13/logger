@@ -52,30 +52,64 @@ function changeOf (entry, key) {
 // and sets X back) is not credited for the first change, as its old value differs.
 //
 // options:
+//   unchanged maps the audit-log keys of the settings the event shows unchanged to a test of one change
+//             of that key: whether it leaves the setting as it is (by value, so a change listed from V to
+//             V, a no-op, does). An entry for this event cannot have changed a setting the event shows
+//             unchanged, so an entry with a change that fails its test is not this one, whatever else it
+//             has: of two people who made the same change moments apart, one together with another
+//             setting, each is credited only with their own.
 //   optional  keys in fits that Discord may or may not log (a role's emoji, a server's features): when
 //             an entry has one, its change must fit too, but it does not count as having a key of this
 //             event, which only the other keys do.
 //   anyKey    only changes with no key (or only optional keys) were seen, so an entry with none of the
 //             other keys may still be this one. (When a setting with a key changed too, the entry for
-//             the event has that key, so the caller leaves anyKey off.) Such an entry must not change
-//             a setting that did not change here.
-//   unchanged maps the audit-log keys of the settings that did not change here to a test of whether a
-//             change of that key alters the setting ((change) => boolean; by default any change of the
-//             key does). An entry for this event cannot have changed a setting the event shows as
-//             unchanged. Used only with anyKey.
-function changesFit (entry, fits, { optional = new Set(), anyKey = false, unchanged = new Map() } = {}) {
+//             the event has that key, so the caller leaves anyKey off.)
+function changesFit (entry, fits, { unchanged = new Map(), optional = new Set(), anyKey = false } = {}) {
   const changes = entry.changes ?? []
+  if (changes.some(c => unchanged.has(c.key) && !unchanged.get(c.key)(c))) return false
   const shared = changes.filter(c => fits.has(c.key))
   if (!shared.every(c => fits.get(c.key)(c))) return false
   if (shared.some(c => !optional.has(c.key))) return true
-  return anyKey && !changes.some(c => unchanged.has(c.key) && (unchanged.get(c.key)?.(c) ?? true))
+  return anyKey
 }
 
 // A fits test (see changesFit) for a setting: read turns an audit-log value into the setting's value
 // (a missing one included), and same compares two values of the setting. The new value must be the
-// setting as it is now, and the old one, when the entry has it, as it was.
+// setting as it is now, and the old one, when the entry has it, as it was. With now and was the same,
+// it is the test for a setting held unchanged.
 function fitsSetting ({ now, was, read = v => v, same = (a, b) => a === b }) {
   return c => same(read(c.new), now) && (!('old' in c) || same(read(c.old), was))
 }
 
-module.exports = { findAuditEntry, changeOf, changesFit, fitsSetting, AuditLogEvent }
+// A permission bit field from an audit-log value (a string of digits; a missing one is none), or null
+// when it is not one.
+function bitsOf (v) {
+  if (v === undefined || v === null) return 0n
+  try {
+    return BigInt(v)
+  } catch {
+    return null
+  }
+}
+
+// A fits test (see changesFit) for a permission bit field (BigInt now and was). The new value must be
+// the bit field as it is now, in full. The old value, when the entry has it, is compared only on the bits
+// the entry changes: those must be bits the event shows changed, and the entry must change at least one
+// when any changed. The bot's copy of the old bit field can be stale (Discord can change permissions on
+// its side, as when it split Pin Messages from Manage Messages, without an update the bot sees), so the
+// old value is not compared in full; a revert that passes through a value differing in other bits (A
+// grants X, B grants Y and takes it back) still does not fit. With now and was the same, it is the test
+// for a bit field held unchanged: the entry may not change any bit.
+function fitsBits ({ now, was }) {
+  const changed = now ^ was
+  return c => {
+    if (bitsOf(c.new) !== now) return false
+    if (!('old' in c)) return true
+    const old = bitsOf(c.old)
+    if (old === null) return false
+    const diff = old ^ now
+    return (diff & ~changed) === 0n && (changed === 0n || diff !== 0n)
+  }
+}
+
+module.exports = { findAuditEntry, changeOf, changesFit, fitsSetting, fitsBits, AuditLogEvent }

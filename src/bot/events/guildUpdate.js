@@ -35,10 +35,10 @@ const asIs = v => v || null
 // and texts are upstream's. Upstream also showed the voice region, which servers no longer have.
 // Settings upstream did not show (banner, owner, vanity URL, system channel flags, safety alerts
 // channel, boost progress bar) are not compared either. Discord's audit log has no key for features in
-// discord-api-types, so a change only of the features matches any server-update entry that does not
-// change a setting that did not change (compared or HELD); an entry that has a `features` change (an
-// optional key) must have the features as they are now. With another setting changed too, the entry
-// must have that setting's key, as for any other change.
+// discord-api-types, so a change only of the features matches any server-update entry; an entry that has
+// a `features` change (an optional key) must add and remove the features this change did (see
+// featuresTest). With another setting changed too, the entry must have that setting's key, as for any
+// other change. Every setting the event shows unchanged (compared or HELD) is held against any entry.
 const PROPS = [
   ['systemChannelId', ['system_channel_id'], (a, b, g) => ({ name: 'Welcome Message Channel', value: nowWas(channel(g, a), channel(g, b)) }), asIs],
   ['afkTimeout', ['afk_timeout'], (a, b) => ({ name: 'AFK Timeout', value: nowWas(a ? a / 60 : 'None', b ? b / 60 : 'None', ' minutes') })],
@@ -48,7 +48,8 @@ const PROPS = [
   // Upstream showed the old icon as "Not Available"; discord.js keeps the old hash, so both are links.
   ['icon', ['icon_hash', 'icon'], (a, b, g) => ({ name: 'Icon', value: nowWas(link(cdn('icons', g, a)), link(cdn('icons', g, b))) })],
   // Upstream showed "Not Available" for both; here the lists, or what was added and removed when the
-  // lists are too long to show the change. Compared in full.
+  // lists are too long to show the change. Compared in full to see a change; an entry is matched by what
+  // it added and removed (see featuresTest).
   ['features', [], (a, b) => ({ name: 'Features ⚠ WARNING: This isn\'t changed very often!', value: features(a, b) }), v => [...(v ?? [])].sort().join(), ['features']],
   ['splash', ['splash_hash', 'splash'], (a, b, g) => ({ name: 'Splash Image ⚠ WARNING: This isn\'t changed very often', value: nowWas(link(cdn('splashes', g, a)), link(cdn('splashes', g, b))) })],
   ['verificationLevel', ['verification_level'], a => ({ name: 'Verification Level', value: verificationLevels[a] ?? String(a) })],
@@ -65,9 +66,9 @@ const PROPS = [
 // A setting's value when Discord sends a change of it with no new value (reset to its default).
 const MISSING = { verificationLevel: 0, explicitContentFilter: 0, defaultMessageNotifications: 0 }
 // Settings not compared or shown, with an audit-log key: [property, audit-log change key, (guild) =>
-// value, its value when Discord sends none]. When the event shows one unchanged, it is held against a
-// features-only change (an entry changing it is not for this event); when it changed, an entry with
-// its key must have it as it is now (and was, where the entry has the old value).
+// value, its value when Discord sends none]. When the event shows one unchanged, it is held (an entry
+// changing it is not for this event); when it changed, an entry with its key must have it as it is now
+// (and was, where the entry has the old value).
 const HELD = [
   ['banner', 'banner_hash', g => g.banner],
   ['vanityURLCode', 'vanity_url_code', g => g.vanityURLCode],
@@ -84,8 +85,9 @@ const HELD = [
 // as COMMUNITY, DISCOVERABLE, INVITES_DISABLED or RAID_ALERTS_DISABLED), or one this list does not know
 // (a feature Discord rolls out to every server), and keeps the second look.
 const DISCORD_ONLY = new Set([
-  'ANIMATED_BANNER', 'ANIMATED_ICON', 'BANNER', 'INVITE_SPLASH', 'MORE_SOUNDBOARD', 'MORE_STICKERS', 'PARTNERED',
-  'PRIVATE_THREADS', 'ROLE_ICONS', 'SEVEN_DAY_THREAD_ARCHIVE', 'THREE_DAY_THREAD_ARCHIVE', 'VANITY_URL', 'VERIFIED', 'VIP_REGIONS'
+  'ANIMATED_BANNER', 'ANIMATED_ICON', 'BANNER', 'ENHANCED_ROLE_COLORS', 'GUILD_TAGS', 'INVITE_SPLASH', 'MORE_SOUNDBOARD',
+  'MORE_STICKERS', 'PARTNERED', 'PIN_PERMISSION_MIGRATION_COMPLETE', 'PRIVATE_THREADS', 'ROLE_ICONS',
+  'SEVEN_DAY_THREAD_ARCHIVE', 'THREE_DAY_THREAD_ARCHIVE', 'VANITY_URL', 'VERIFIED', 'VIP_REGIONS'
 ])
 
 // The server's settings changed, with who changed them from the audit log. The old and new server are
@@ -118,34 +120,41 @@ function createHandler ({ send, findEntry = findAuditEntry, wait = ms => new Pro
     // icon or description, a level reset to 0) is read as clearing it.
     const fits = new Map()
     const optional = new Set()
+    const unchanged = new Map()
+    const testOf = prop => prop === 'features'
+      ? featuresTest(state.features, was.features)
+      : fitsSetting({ now: same(prop)(state[prop]), was: same(prop)(was[prop]), read: v => same(prop)(v ?? MISSING[prop]) })
     for (const [prop, ks, , , opt = []] of changed) {
-      const test = fitsSetting({ now: same(prop)(state[prop]), was: same(prop)(was[prop]), read: v => same(prop)(v ?? MISSING[prop]) })
-      for (const k of [...ks, ...opt]) fits.set(k, test)
+      for (const k of [...ks, ...opt]) fits.set(k, testOf(prop))
       for (const k of opt) optional.add(k)
     }
     // The widget channel is known once Discord has sent the widget settings (widget_enabled comes with
     // widget_channel_id, which is null for no channel), or when it is set.
     const known = prop => !(prop === 'widgetEnabled' && (was[prop] === null || state[prop] === null)) &&
       !(prop === 'widgetChannelId' && was.widgetEnabled === null && (was[prop] === null || state[prop] === null))
+    // The settings that did not change, each held by its value: an entry changing one of them is not for
+    // this event, one listing it unchanged (a no-op) may be. The widget settings are left out while they
+    // are not known.
+    for (const [prop, ks, , , opt = []] of PROPS) {
+      if (same(prop)(state[prop]) === same(prop)(was[prop]) && known(prop)) for (const k of [...ks, ...opt]) unchanged.set(k, testOf(prop))
+    }
     for (const [prop, k, , none = null] of HELD) {
-      if (state[prop] === was[prop] || !known(prop)) continue
-      fits.set(k, fitsSetting({ now: state[prop] ?? none, was: was[prop] ?? none, read: v => v ?? none }))
-      optional.add(k)
+      if (!known(prop)) continue
+      const test = fitsSetting({ now: state[prop] ?? none, was: was[prop] ?? none, read: v => v ?? none })
+      if (state[prop] === was[prop]) {
+        unchanged.set(k, test)
+      } else {
+        fits.set(k, test)
+        optional.add(k)
+      }
     }
     const anyEntry = changed.every(([, k]) => !k.length)
-    // With only a features change (no key), the settings that did not change: an entry changing one of
-    // them is not for this event. The widget settings are left out while they are not known.
-    const unchanged = new Map()
-    for (const [prop, ks, , , opt = []] of PROPS) {
-      if (same(prop)(state[prop]) === same(prop)(was[prop]) && known(prop)) for (const k of [...ks, ...opt]) unchanged.set(k)
-    }
-    for (const [prop, k] of HELD) if (state[prop] === was[prop] && known(prop)) unchanged.set(k)
     const look = () => findEntry(newGuild, {
       type: AuditLogEvent.GuildUpdate,
       targetId: newGuild.id,
       maxAgeMs: MAX_AGE_MS,
       since,
-      matches: e => changesFit(e, fits, { optional, anyKey: anyEntry, unchanged })
+      matches: e => changesFit(e, fits, { unchanged, optional, anyKey: anyEntry })
     }, logger)
     let entry = await look()
     const discordOnly = changed.length === 1 && changed[0][0] === 'features' &&
@@ -204,6 +213,24 @@ function features (now, was) {
   const added = now.filter(f => !was.includes(f))
   const removed = was.filter(f => !now.includes(f))
   return `► Added: **${list(added)}**\n► Removed: **${list(removed)}**`
+}
+
+// A fits test (see changesFit) for a `features` change: it must add the features the event shows added
+// and remove those it shows removed, and no others (so, with none changed, it is a no-op). Only what
+// was added and removed is compared, not the lists: the gateway's list also has the features that come
+// with the server's boost level, which the list Discord logs may not. With no old list, the new one must
+// have the added features and none of the removed ones. A missing list is read as empty.
+function featuresTest (now, was) {
+  const added = now.filter(f => !was.includes(f))
+  const removed = was.filter(f => !now.includes(f))
+  const listOf = v => Array.isArray(v) ? v : []
+  const sameSet = (a, b) => new Set(a).size === new Set(b).size && a.every(f => b.includes(f))
+  return c => {
+    const after = listOf(c.new)
+    if (!('old' in c)) return added.every(f => after.includes(f)) && !removed.some(f => after.includes(f))
+    const before = listOf(c.old)
+    return sameSet(after.filter(f => !before.includes(f)), added) && sameSet(before.filter(f => !after.includes(f)), removed)
+  }
 }
 
 function cdn (kind, guild, hash) {
