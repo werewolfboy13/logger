@@ -40,7 +40,10 @@ test('the real events folder loads: the ported events register, the rest are ski
     Events.GuildBanAdd, Events.GuildBanRemove, Events.GuildMemberAdd, Events.GuildMemberRemove,
     Events.GuildMemberUpdate, Events.InviteCreate, Events.InviteDelete, Events.GuildCreate, Events.GuildDelete,
     Events.GuildRoleCreate, Events.GuildRoleDelete, Events.GuildRoleUpdate, Events.ChannelCreate, Events.ChannelDelete,
-    Events.ChannelUpdate, Events.GuildUpdate
+    Events.ChannelUpdate, Events.GuildUpdate,
+    // one file per stored setting: voiceChannelJoin, voiceChannelLeave, voiceChannelSwitch, voiceStateUpdate
+    Events.VoiceStateUpdate, Events.VoiceStateUpdate, Events.VoiceStateUpdate, Events.VoiceStateUpdate,
+    Events.GuildEmojiCreate, Events.GuildEmojiDelete, Events.GuildEmojiUpdate
   ].sort())
   assert.ok(skipped.length > 0)
 })
