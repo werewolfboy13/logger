@@ -222,22 +222,24 @@ function createHandler ({ client, send, findEntry = findAuditEntry, wait = ms =>
       return fit === 'full'
     }
     // One fetch per type, so other activity in this server (a burst of bans) does not push this entry out
-    // of the page; usually one type changed. The newest fitting entry is taken (on the second look, of each
-    // type, the fallback when none fits in full).
+    // of the page; usually one type changed. The newest entry that fits in full, of any type, is taken; on
+    // the second look, when none does, the newest fallback.
     const types = [
       ...(fits.size ? [AuditLogEvent.ChannelUpdate] : []),
       ...(created.length ? [AuditLogEvent.ChannelOverwriteCreate] : []),
       ...(updated.length ? [AuditLogEvent.ChannelOverwriteUpdate] : []),
       ...(removed.length ? [AuditLogEvent.ChannelOverwriteDelete] : [])
     ]
+    const newer = (a, b) => a && (!b || (a.createdTimestamp ?? 0) > (b.createdTimestamp ?? 0))
     const look = async (last) => {
-      let newest = null
+      let [newest, newestFallback] = [null, null]
       for (const type of types) {
         fallback = null
-        const entry = (await findEntry(guild, { type, limit: 50, targetId: newChannel.id, maxAgeMs: MAX_AGE_MS, since, matches }, logger)) ?? (last ? fallback : null)
-        if (entry && (!newest || (entry.createdTimestamp ?? 0) > (newest.createdTimestamp ?? 0))) newest = entry
+        const entry = await findEntry(guild, { type, limit: 50, targetId: newChannel.id, maxAgeMs: MAX_AGE_MS, since, matches }, logger)
+        if (newer(entry, newest)) newest = entry
+        if (last && newer(fallback, newestFallback)) newestFallback = fallback
       }
-      return newest
+      return newest ?? newestFallback
     }
     // A role deleted since the event: its overwrite's removal is not logged either. Checked before the
     // second look too, so the updates for a deleted role's overwrites that arrive before the role delete

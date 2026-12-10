@@ -1481,3 +1481,18 @@ test('credit: an overwrite change entry that changes no side, or lists unchanged
   await load('channelUpdate').createHandler({ client: clientFor(second.client), ...deps(sent, { now: () => T0 }) })(changed.old, changed.updated)
   assert.match(idOf(sent.sent[0]), /Unknown/)
 })
+// A fallback of one type is not taken over an entry of another type that fits in full: in one save, A
+// (401) renames the channel and adds an allow bit and a deny to the Mods overwrite; A's overwrite entry
+// never comes. B's (402) later overwrite entry redoes only the deny and lists the allow unchanged, which
+// fits only if the bot's copy were stale; A's rename entry fits in full.
+test('credit: a channel change is credited to an entry that fits in full over a newer fallback of another type', async () => {
+  const { client, guild } = setup()
+  const { old, updated } = client.actions.ChannelUpdate.handle(rawChannel({ name: 'x', permission_overwrites: [{ id: '500', type: 0, allow: String(P.ViewChannel | P.SendMessages | P.AttachFiles), deny: String(P.AddReactions) }] }))
+  const allowNow = String(P.ViewChannel | P.SendMessages | P.AttachFiles)
+  const a = entryOf(T0 - 100, '401', AuditLogEvent.ChannelUpdate, '600', [{ key: 'name', old_value: 'general', new_value: 'x' }])
+  const b = overwriteChange(T0 + 1000, '402', [{ key: 'allow', old_value: allowNow, new_value: allowNow }, denied])
+  fakeAudit(guild, clock => clock >= T0 + 2000 ? [b, a] : [], Array(8).fill(0).map((_, i) => i < 2 ? T0 + 10 : T0 + 3010))
+  const send = recorder()
+  await load('channelUpdate').createHandler({ client: clientFor(client), ...deps(send, { now: () => T0 }) })(old, updated)
+  assert.match(idOf(send.sent[0]), /User = 401/)
+})
