@@ -117,11 +117,11 @@ git clone https://github.com/werewolfboy13/logger && cd logger
 cp env.example .env && chmod 600 .env
 ```
 
-Fill in `.env` as in the quick start.
+Do steps 2 and 3 of the quick start: create the bot (with its two intents) and fill in `.env`.
 
 The image builds on [Docker Hardened Images](https://docs.docker.com/dhi/) by default, which needs a
-free Docker account and `docker login dhi.io`. Without one, use the official Node images instead by
-setting these in `.env`:
+free Docker account and `docker login dhi.io`. Without one, use the official Node images instead:
+change the `NODE_IMAGE` and `NODE_DEV_IMAGE` lines that are already in `.env` to:
 
 ```bash
 NODE_IMAGE=node:26-slim
@@ -139,7 +139,8 @@ the build.
 docker compose up -d --build
 ```
 
-Then carry on with steps 5 to 7 of the quick start (invite, slash commands, `/setup`).
+Check `docker compose ps` as in step 4 of the quick start, then carry on with steps 5 to 7 (invite,
+slash commands, `/setup`).
 
 A local build is tagged with the same name as the published image
 (`werewolfboy13/logger:${LOGGER_TAG}`), so it replaces the pulled one. To go back to the published
@@ -173,12 +174,12 @@ the file readable only by you from the start, since it holds every server's sett
 command checks the whole dump:
 
 ```bash
-(umask 077 && f=logger-$(date +%F-%H%M%S).dump && docker compose exec -T postgres pg_dump -U logger -d logger -Fc > "$f" && \
-  docker compose exec -T postgres pg_restore -f - < "$f" > /dev/null && echo "Dump OK: $f")
+(umask 077 && f=logger-$(date +%F-%H%M%S).dump && { docker compose exec -T postgres pg_dump -U logger -d logger -Fc > "$f" && \
+  docker compose exec -T postgres pg_restore -f - < "$f" > /dev/null && echo "Dump OK: $f" || { rm -f -- "$f"; echo "Backup failed, nothing kept"; false; }; })
 ```
 
-Keep the file only if it prints `Dump OK` with its name. If it doesn't, delete the file that run
-left behind (the newest `logger-*.dump`).
+It prints `Dump OK` with the file's name. If anything fails, it deletes only the file this run
+created, prints `Backup failed, nothing kept`, and earlier backups are untouched.
 
 Keep a copy of `AES_KEY` with the backups: the stored messages in them can't be read without it.
 
@@ -194,8 +195,8 @@ docker compose exec -T postgres pg_restore -f - < logger-2026-12-01-120000.dump 
 ```
 
 If it stops at the first command, the dump is damaged or missing and nothing was changed. If it
-stops later, the database is unchanged too: run `docker compose start logger`, or fix the cause and
-paste the block again.
+stops later, either the restore finished or the database is as it was (never half restored): run
+`docker compose start logger`, or fix the cause and paste the block again.
 
 ## Optional: Postgres and Redis on Docker Hardened Images
 
