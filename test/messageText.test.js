@@ -1,11 +1,21 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const { storedContent, fieldChunks, truncate } = require('../src/bot/utils/messageText')
+const { storedContent, plainContent, fieldChunks, truncate } = require('../src/bot/utils/messageText')
 
 test('stored text escapes Markdown (not angle brackets), so it shows as typed', () => {
   assert.equal(storedContent('**bold** _x_ ~~s~~ <@1>'), '\\*\\*bold\\*\\* \\_x\\_ \\~\\~s\\~\\~ <@1>')
   assert.equal(storedContent(''), 'None')
   assert.equal(storedContent(null), 'None')
+})
+
+test('plainContent() gives back the text as typed', () => {
+  const typed = [
+    '**bold** _x_ ~~s~~ <@1> # head (a) [b](https://x.com/y) `code`',
+    'a typed backslash before a star: \\* and two: \\\\_ and one alone: \\ and at the end \\',
+    '¯\\_(ツ)_/¯ &lt; <> > quote'
+  ]
+  for (const text of typed) assert.equal(plainContent(storedContent(text)), text)
+  assert.equal(plainContent('None'), 'None')
 })
 
 test('text is split into fields of at most 1,000 characters', () => {

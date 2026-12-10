@@ -460,7 +460,8 @@ test('a timeout of an uncached member is taken from its audit entry', async () =
   const until = new Date(90000000).toISOString()
   const set = { action: AuditLogEvent.MemberUpdate, executor: user('mod'), reason: null, changes: [{ key: 'communication_disabled_until', new: until }] }
   const { handle, send, find } = updateHandler({ find: entries(set) })
-  await handle(memberOf(guild, u, { joinedTimestamp: null }), memberOf(guild, u, { communicationDisabledUntilTimestamp: 89999500 }))
+  // the member's time is more than a second off the entry's: unknown before, so the entry is taken as it is
+  await handle(memberOf(guild, u, { joinedTimestamp: null }), memberOf(guild, u, { communicationDisabledUntilTimestamp: 85000000 }))
   assert.equal(find.calls[0].matches(set), true)
   assert.equal(find.calls[0].matches({ action: AuditLogEvent.MemberUpdate, changes: [{ key: 'communication_disabled_until', new: new Date(1).toISOString() }] }), true, 'unknown before: any timeout entry')
   assert.equal(send.sent[0].embeds[0].description, 'nameu1 (<@u1>) was timed out')

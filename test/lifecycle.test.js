@@ -92,6 +92,25 @@ test('shutdown waits for edits still being stored', async () => {
   assert.equal(settled, 1)
 })
 
+test('shutdown finishes delayed event work before disconnecting from Discord', async () => {
+  const proc = new EventEmitter()
+  proc.exit = () => {}
+  const calls = []
+  setupLifecycle({
+    client: { destroy: async () => calls.push('discord'), ws: { shards: new Map() } },
+    batcher: { flush: async () => {} },
+    pgPool: { end: cb => cb() },
+    redis: { status: 'ready', quit: async () => {}, disconnect: () => {} },
+    logger: fakeLogger(),
+    finishDelayed: async () => calls.push('delayed'),
+    proc,
+    heartbeatOptions: { autoStart: false, now: () => 0, maxDisconnectedMs: 100, writeFile: () => {} }
+  })
+  proc.emit('SIGTERM')
+  await settle()
+  assert.deepEqual(calls, ['delayed', 'discord'])
+})
+
 test('a dead Discord connection shuts the bot down with exit code 1', async () => {
   const { life, exits, advance } = setup()
   advance(101)

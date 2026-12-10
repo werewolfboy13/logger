@@ -19,10 +19,13 @@ const MAX_AGE_MS = 10000
 //
 // member is discord.js's cached member, which it changes in place when the next update arrives. What
 // is compared is copied first (state), before any wait: a second change during the audit fetch must
-// not be taken for part of this one.
+// not be taken for part of this one. The old member's roles are copied then too: discord.js works
+// out a member's roles from the server's roles each time, so a role deleted during a wait would
+// drop out of the old roles and look newly added.
 function createHandler ({ client, cacheGuild, send, findEntry = findAuditEntry, now = Date.now, logger }) {
   return async (oldMember, member) => {
     const state = stateOf(member)
+    const old = stateOf(oldMember)
     const { guild } = member
     if (!client.guildSettingsCache[guild.id]) await cacheGuild(guild.id)
     const settings = client.guildSettingsCache[guild.id]
@@ -31,7 +34,7 @@ function createHandler ({ client, cacheGuild, send, findEntry = findAuditEntry, 
     const logs = name => logsEvent(settings, name)
     const author = getAuthorField(member)
 
-    if (known && oldMember.nickname !== state.nickname && logs('guildMemberNickUpdate') && (!member.user.bot || settings.isLogBots())) {
+    if (known && old.nickname !== state.nickname && logs('guildMemberNickUpdate') && (!member.user.bot || settings.isLogBots())) {
       const name = nickname => `${nickname ?? member.user.globalName ?? member.user.username}`
       await send({
         guildID: guild.id,
@@ -41,14 +44,14 @@ function createHandler ({ client, cacheGuild, send, findEntry = findAuditEntry, 
           description: `<@${member.id}> ${state.nickname ? `(now ${markdownEscape(state.nickname)})` : ''} was updated`,
           fields: [
             { name: 'New Name', value: markdownEscape(name(state.nickname)) },
-            { name: 'Old Name', value: markdownEscape(name(oldMember.nickname)) },
+            { name: 'Old Name', value: markdownEscape(name(old.nickname)) },
             idField({ User: member.id })
           ]
         }]
       })
     }
 
-    if (known && oldMember.pending && !state.pending && guild.features.includes(GuildFeature.MemberVerificationGateEnabled) && logs('guildMemberVerify')) {
+    if (known && old.pending && !state.pending && guild.features.includes(GuildFeature.MemberVerificationGateEnabled) && logs('guildMemberVerify')) {
       await send({
         guildID: guild.id,
         eventName: 'guildMemberVerify',
@@ -57,7 +60,7 @@ function createHandler ({ client, cacheGuild, send, findEntry = findAuditEntry, 
     }
 
     const boosted = state.boosting
-    if (known && isBoosting(oldMember) !== boosted && logs('guildMemberBoostUpdate')) {
+    if (known && old.boosting !== boosted && logs('guildMemberBoostUpdate')) {
       await send({
         guildID: guild.id,
         eventName: 'guildMemberBoostUpdate',
@@ -66,9 +69,9 @@ function createHandler ({ client, cacheGuild, send, findEntry = findAuditEntry, 
     }
 
     if (!canPost(client, settings, 'guildMemberUpdate')) return
-    const oldRoles = new Set(oldMember.roles.cache.keys())
+    const oldRoles = old.roles
     const rolesChanged = !known || !sameIds(oldRoles, state.roles)
-    const timeoutChanged = !known || activeTimeout(oldMember.communicationDisabledUntilTimestamp, now()) !== activeTimeout(state.until, now())
+    const timeoutChanged = !known || activeTimeout(old.until, now()) !== activeTimeout(state.until, now())
     if (!rolesChanged && !timeoutChanged) return
 
     // Role and timeout changes are logged only with their audit entry (who did it), like upstream:
@@ -126,7 +129,7 @@ function createHandler ({ client, cacheGuild, send, findEntry = findAuditEntry, 
 
     const change = changeOf(entry, 'communication_disabled_until')
     const until = Date.parse(change?.new ?? '') || null
-    const wasUntil = Date.parse(change?.old ?? '') || (known ? oldMember.communicationDisabledUntilTimestamp : null)
+    const wasUntil = Date.parse(change?.old ?? '') || (known ? old.until : null)
     const fields = []
     if (perpetrator) fields.push({ name: 'Timeout Creator', value: formatUser(perpetrator) })
     if (entry.reason) fields.push({ name: 'Reason', value: reasonText(markdownEscape(entry.reason)) })
@@ -151,7 +154,7 @@ function createHandler ({ client, cacheGuild, send, findEntry = findAuditEntry, 
   }
 }
 
-// What the handler compares, copied from the member as it is now.
+// What the handler compares, copied from a member as it is now.
 function stateOf (member) {
   return {
     nickname: member.nickname,

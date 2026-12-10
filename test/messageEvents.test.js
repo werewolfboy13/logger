@@ -369,6 +369,20 @@ const rows = [
   { id: 'm2', author_id: 'u9', content: 'second', ts: new Date(Date.UTC(2026, 0, 2)) }
 ]
 
+test('the text file and the paste show the text as typed, not as stored (escaped for embeds)', async () => {
+  const { storedContent } = require('../src/bot/utils/messageText')
+  const typed = '**hi** _there_ ~~gone~~ https://x.com/a_b (c) `code` ¯\\_(ツ)_/¯'
+  const escaped = [{ id: 'm1', author_id: 'u1', content: storedContent(typed), ts: new Date(Date.UTC(2026, 0, 1)) }]
+  const file = bulkSetup({ stored: escaped })
+  await file.handle(deletedMessages(['m1']), { id: 'c1', guildId: 'g1' })
+  assert.equal(file.sent[0].files[0].data.toString(), `Unknown user (u1) | Thu, 01 Jan 2026 00:00:00 GMT: ${typed}`)
+  const uploads = []
+  const env = { PASTE_CREATE_ENDPOINT: 'https://paste.example/documents', PASTE_BASE_URL: 'https://paste.example' }
+  const paste = bulkSetup({ stored: escaped, env, paste: async text => { uploads.push(text); return 'k' } })
+  await paste.handle(deletedMessages(['m1']), { id: 'c1', guildId: 'g1' })
+  assert.equal(uploads[0], `Unknown user (u1) | Thu, 01 Jan 2026 00:00:00 GMT: ${typed}`)
+})
+
 test('bulk-deleted messages are forgotten, and logged with a text file of what they said', async () => {
   const { handle, sent, forgotten } = bulkSetup({ stored: rows, users: [user('u1')] })
   await handle(deletedMessages(['m1', 'm2', 'm3']), { id: 'c1', guildId: 'g1' })
@@ -568,4 +582,153 @@ test('the edit log does not wait for a store that hangs', async () => {
   handle({}, edited()) // never resolves: the store hangs
   for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve))
   assert.equal(sent.length, 1)
+})
+
+// Edits of one message in line: read and stored one after another.
+
+// A store over one message's stored text, with each read and store recorded; reads[i] may be gated.
+function editStore (initial, gates = {}) {
+  const { storedContent } = require('../src/bot/utils/messageText')
+  const state = { text: initial, steps: [] }
+  let reads = 0
+  state.findStored = async id => {
+    const n = ++reads
+    if (gates[n]) await gates[n]
+    state.steps.push(`read ${state.text}`)
+    return { id, content: state.text }
+  }
+  state.updateStored = async (id, content) => {
+    await new Promise(resolve => setImmediate(resolve))
+    state.text = storedContent(content)
+    state.steps.push(`stored ${state.text}`)
+  }
+  return state
+}
+const nowAndPrevious = pkg => pkg.embeds[0].fields.filter(f => f.name === 'Now' || f.name === 'Previous').map(f => f.value)
+
+test('two quick edits of a stored message are read and stored in order, so the older text is never stored last', async () => {
+  let release
+  const store = editStore('zero', { 1: new Promise(resolve => { release = resolve }) }) // the first read is slow
+  const sent = []
+  const handle = load('messageUpdate').createHandler({ client: clientWith(), cacheGuild: async () => {}, findStored: store.findStored, updateStored: store.updateStored, send: async pkg => sent.push(pkg), logger: fakeLogger() })
+  const edits = [handle({}, edited({ content: 'one' })), handle({}, edited({ content: 'two' }))]
+  for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(store.steps, [], 'the second edit waits for the first')
+  release()
+  await Promise.all(edits)
+  assert.equal(store.text, 'two')
+  assert.deepEqual(store.steps, ['read zero', 'stored one', 'read one', 'stored two'])
+  assert.deepEqual(sent.map(nowAndPrevious), [['one', 'zero'], ['two', 'one']])
+})
+
+test('the line takes its place before the settings load, so a slow load cannot swap two edits', async () => {
+  const store = editStore('zero')
+  const client = clientWith({ settings: null })
+  let loads = 0
+  const handle = load('messageUpdate').createHandler({
+    client,
+    // the first edit's load is the slower one
+    cacheGuild: async () => { const n = ++loads; for (let i = 0; i < (n === 1 ? 10 : 1); i++) await new Promise(resolve => setImmediate(resolve)); client.guildSettingsCache.g1 = settingsWith() },
+    findStored: store.findStored,
+    updateStored: store.updateStored,
+    send: async () => {},
+    logger: fakeLogger()
+  })
+  await Promise.all([handle({}, edited({ content: 'one' })), handle({}, edited({ content: 'two' }))])
+  assert.equal(store.text, 'two')
+})
+
+test('edits of different messages do not wait for each other', async () => {
+  const reads = []
+  const handle = load('messageUpdate').createHandler({
+    client: clientWith(),
+    cacheGuild: async () => {},
+    findStored: async id => { reads.push(id); if (id === 'm1') await new Promise(() => {}); return { id, content: 'old' } },
+    updateStored: async () => {},
+    send: async () => {},
+    logger: fakeLogger()
+  })
+  handle({}, edited()) // m1's read hangs
+  await handle({}, edited({ id: 'm2' }))
+  assert.deepEqual(reads, ['m1', 'm2'])
+})
+
+test('the line forgets a message once its edits are stored, whatever happened to them', async () => {
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  const handle = load('messageUpdate').createHandler({
+    client: clientWith({ settings: settingsWith({ ignored: ['c9'] }) }),
+    cacheGuild: async () => {},
+    findStored: async id => {
+      if (id === 'gone') return null
+      if (id === 'broken') throw new Error('db down')
+      return { id, content: id === 'same' ? 'new' : 'old' }
+    },
+    updateStored: async () => { await gate },
+    send: async () => {},
+    logger: fakeLogger()
+  })
+  const stored = handle({}, edited())
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(handle.queued(), 1, 'in line until stored')
+  await handle({}, edited({ id: 'gone' }))
+  await handle({}, edited({ id: 'same' }))
+  await assert.rejects(handle({}, edited({ id: 'broken' })), /db down/)
+  await handle({}, edited({ id: 'ignored', channelId: 'c9' }))
+  release()
+  await stored
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(handle.queued(), 0)
+})
+
+test('settled() resolves once the edits in line are stored', async () => {
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  const steps = []
+  const handle = load('messageUpdate').createHandler({
+    client: clientWith(),
+    cacheGuild: async () => {},
+    findStored: async id => ({ id, content: 'old' }),
+    updateStored: async () => { await gate; steps.push('stored') },
+    send: async () => {},
+    logger: fakeLogger()
+  })
+  handle({}, edited())
+  await new Promise(resolve => setImmediate(resolve))
+  const settling = handle.settled().then(() => steps.push('settled'))
+  release()
+  await settling
+  assert.deepEqual(steps, ['stored', 'settled'])
+  // The bot's handler, before it is built: nothing to wait for.
+  delete require.cache[require.resolve('../src/bot/events/messageUpdate.js')]
+  await load('messageUpdate').settled()
+})
+
+test('the bot\'s settled() waits for the edits its handler has in line', async () => {
+  const path = require('node:path')
+  const stub = (relative, exports) => {
+    const file = require.resolve(path.join(__dirname, '..', 'src', relative))
+    require.cache[file] = { id: file, filename: file, loaded: true, exports }
+  }
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  const steps = []
+  stub('bot/utils/cacheGuild.js', async () => {})
+  stub('bot/utils/storedMessages.js', { botMessageStore: () => ({ find: async id => ({ id, content: 'old' }) }) })
+  stub('db/interfaces/postgres/update.js', { updateMessageByID: async () => { await gate; steps.push('stored') } })
+  stub('bot/modules/webhooksender.js', async () => {})
+  global.logger = fakeLogger()
+  global.bot = clientWith()
+  delete require.cache[require.resolve('../src/bot/events/messageUpdate.js')]
+  const messageUpdate = load('messageUpdate')
+  const handling = messageUpdate.handle({}, edited())
+  await new Promise(resolve => setImmediate(resolve))
+  const settling = messageUpdate.settled().then(() => steps.push('settled'))
+  for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(steps, [], 'still storing')
+  release()
+  await settling
+  await handling
+  delete global.bot
+  assert.deepEqual(steps, ['stored', 'settled'])
 })
