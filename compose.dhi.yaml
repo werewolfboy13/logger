@@ -8,8 +8,8 @@
 #
 # DHI Postgres keeps its data in a different folder (/var/lib/postgresql/18/data) and runs as a
 # different user (uid 70) from the official image, so it uses its own volume, `pgdata-dhi`.
-# Switching between the two images does NOT carry the data over: dump it first and restore it
-# after (docs/SELFHOST.md, "Backups").
+# Switching between the two images does NOT carry the data over: follow docs/SELFHOST.md,
+# "Optional: Postgres and Redis on Docker Hardened Images", which backs up and restores.
 
 services:
   postgres:

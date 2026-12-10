@@ -150,7 +150,8 @@ To stay on one version, set `LOGGER_TAG` in `.env` (for example `LOGGER_TAG=3.4`
 or `3.4.0` exactly). `latest` is the newest release; `edge` follows the development branch and may
 break.
 
-`compose.yaml` pins Postgres and Redis by digest. Download a newer `compose.yaml` to update them.
+`compose.yaml` pins Postgres and Redis by digest. Download a newer `compose.yaml` to update them (and
+a newer `compose.dhi.yaml` too if you use the Docker Hardened Images databases).
 
 ## Backups
 
@@ -182,49 +183,66 @@ The DHI Postgres uses its own volume, `pgdata-dhi`, because it keeps its files i
 and as a different user. So switching moves the data with a backup and a restore. The commands below
 use `logger` as the Postgres user and database; put yours in if you changed `PGUSER` or `PGDATABASE`.
 
-1. Stop the bot, so nothing is written after the backup, and back up:
+### Switching to DHI
+
+1. While the bot is still running, download `compose.dhi.yaml` next to `compose.yaml` (a clone
+   already has it) and pull the DHI images. This checks the file and your `dhi.io` login before
+   anything is stopped:
+
+   ```bash
+   curl -fsSLO https://raw.githubusercontent.com/werewolfboy13/logger/development/compose.dhi.yaml
+   docker compose -f compose.yaml -f compose.dhi.yaml pull postgres redis
+   ```
+
+2. Stop the bot, so nothing is written after the backup, and back up:
 
    ```bash
    docker compose stop logger
-   docker compose exec -T postgres pg_dump -U logger -d logger -Fc > logger-to-dhi.dump && \
-     docker compose exec -T postgres pg_restore -f /dev/null < logger-to-dhi.dump && echo "Dump OK"
+   docker compose exec -T postgres pg_dump -U logger -d logger -Fc > logger-switch.dump && \
+     docker compose exec -T postgres pg_restore -f - < logger-switch.dump > /dev/null && echo "Dump OK"
    ```
 
-   Go on only when it prints `Dump OK`.
+   Go on only when it prints `Dump OK`. If it doesn't, nothing has changed yet: run
+   `docker compose start logger` and look at the error.
 
-2. Stop the stack, and record the switch in `.env`, so that every later `docker compose` command
+3. Stop the stack, and record the switch in `.env`, so that every later `docker compose` command
    (updates included) uses the DHI images:
 
    ```bash
    docker compose down
-   printf 'COMPOSE_PATH_SEPARATOR=:\nCOMPOSE_FILE=compose.yaml:compose.dhi.yaml\n' >> .env
+   printf '\nCOMPOSE_PATH_SEPARATOR=:\nCOMPOSE_FILE=compose.yaml:compose.dhi.yaml\n' >> .env
    ```
 
    `COMPOSE_PATH_SEPARATOR=:` makes the same `COMPOSE_FILE` line work on Linux, macOS and Windows.
 
-3. Start only the databases, restore, and only then the bot. Paste it as one block: the `&&`s stop it
+4. Start only the databases, restore, and only then the bot. Paste it as one block: the `&&`s stop it
    at the first failure, so the bot doesn't start on an empty database.
 
    ```bash
    docker compose up -d --wait postgres redis && \
-     docker compose exec -T postgres pg_restore -U logger -d logger --clean --if-exists --no-owner < logger-to-dhi.dump && \
+     docker compose exec -T postgres pg_restore -U logger -d logger --clean --if-exists --no-owner < logger-switch.dump && \
      docker compose up -d
    ```
 
    If it stops, the bot hasn't started. Fix the cause and paste the same block again; it is safe to
-   repeat. To give up instead, remove the two lines from `.env` (step 2 of switching back) and run
+   repeat. To give up instead, run the two commands in step 2 of switching back, then
    `docker compose up -d`: the official images' data is untouched.
 
-To switch back, do the same three steps with these changes: name the dump `logger-from-dhi.dump`
-(in steps 1 and 3), and in step 2 remove the two lines from `.env` instead of adding them:
+### Switching back to the official images
 
-```bash
-docker compose down
-sed -i.bak -e '/^COMPOSE_FILE=/d' -e '/^COMPOSE_PATH_SEPARATOR=/d' .env
-```
+1. Stop the bot and back up, exactly as in step 2 above (the same `logger-switch.dump` name, which
+   now holds the DHI data).
 
-The official images' `pgdata` volume still holds the data from before the switch; the restore
-replaces it with the newer backup.
+2. Stop the stack and remove the two lines from `.env`. `sed` keeps a copy named `.env.bak`, which
+   holds your secrets, so the second command deletes it:
+
+   ```bash
+   docker compose down
+   sed -i.bak -e '/^COMPOSE_FILE=/d' -e '/^COMPOSE_PATH_SEPARATOR=/d' .env && rm .env.bak
+   ```
+
+3. Restore, exactly as in step 4 above. The official images' `pgdata` volume still holds the data
+   from before the first switch; the restore replaces it with this newer backup.
 
 ## Running without Docker
 
@@ -307,7 +325,7 @@ Windows doesn't need it.
    docker compose stop loggerbot
    docker compose up -d --wait postgres
    docker compose exec -T postgres pg_dump -U YOUR_PGUSER -d YOUR_PGDATABASE -Fc > logger.dump && \
-     docker compose exec -T postgres pg_restore -f /dev/null < logger.dump && echo "Dump OK"
+     docker compose exec -T postgres pg_restore -f - < logger.dump > /dev/null && echo "Dump OK"
    ```
 
    Go on only when it prints `Dump OK`. The check reads the whole dump, so a cut-off file fails it.
