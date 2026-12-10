@@ -18,7 +18,8 @@ You need Docker Engine 25 or newer with the Compose plugin (`docker version`,
 csh, tcsh or fish. On Windows, use WSL or Git Bash: PowerShell can't pass the binary database dumps
 through `<`, and Windows PowerShell 5.1's `>` corrupts them.
 
-1. Make a folder and download the two files:
+1. Make a folder on your main disk (not a USB drive formatted exFAT or FAT32: see Backups) and
+   download the two files:
 
    ```bash
    mkdir logger && cd logger
@@ -186,10 +187,15 @@ commands are complete, checked backups.
 
 Run the backup in the logger folder. Its final step needs a disk that supports hard links, as normal
 Linux, macOS and Windows (NTFS) disks do. USB drives formatted exFAT or FAT32, and some network
-shares, don't (and can't keep the file readable only by you either). If the logger folder is on such
-a drive, move it to the main disk first: the database is in a Docker volume, not in the folder, and
-`compose.yaml` names the project, so the moved folder runs the same stack. Then back up there and
-copy the file across.
+shares, don't (and can't keep files readable only by you either). On such a drive the backup fails
+with `ln: logger-….dump: Operation not supported`, then `Backup failed, nothing kept`.
+
+If the logger folder is on such a drive, move the whole folder, with its hidden `.env`, to the main
+disk, then run `chmod 600 .env` in the moved folder, and the same for each `.dump` file you moved
+with it, by name (those drives don't keep that setting). The
+database is in a Docker volume, not in the folder, and `compose.yaml` names the project, so the moved
+folder runs the same stack, even while it is running. Use only the moved folder from then on. Back up
+there, and copy the `.dump` file to the drive if you want a copy on it.
 
 Keep a copy of `AES_KEY` with the backups: the stored messages in them can't be read without it.
 
