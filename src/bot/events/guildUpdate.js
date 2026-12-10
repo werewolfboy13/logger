@@ -34,7 +34,8 @@ const asIs = v => v || null
 // field, (value) => what is compared (by default, the field as shown), optional keys]. The field names
 // and texts are upstream's. Upstream also showed the voice region, which servers no longer have.
 // Settings upstream did not show (banner, owner, vanity URL, system channel flags, safety alerts
-// channel, boost progress bar) are not compared either. Discord's audit log has no key for features in
+// channel, boost progress bar) are not shown either, and a change only of them is not logged, but they
+// are matched against an entry (see HELD). Discord's audit log has no key for features in
 // discord-api-types, so a change only of the features matches any server-update entry; an entry that has
 // a `features` change (an optional key) must add and remove the features this change did (see
 // featuresTest). With another setting changed too, the entry must have that setting's key, as for any
@@ -56,7 +57,7 @@ const PROPS = [
   ['mfaLevel', ['mfa_level'], (a, b) => ({ name: 'MFA Level', value: nowWas(a === 1 ? 'Enabled' : 'Disabled', b === 1 ? 'Enabled' : 'Disabled') })],
   ['explicitContentFilter', ['explicit_content_filter'], (a, b) => ({ name: 'Explicit Content Filter', value: nowWas(explicitContentLevels[a], explicitContentLevels[b]) })],
   // Only when Discord sends widget_enabled with the update; discord.js keeps null otherwise, so a
-  // change from null (not known) is not shown (see createHandler).
+  // change from null (not known) to on is shown only when the entry for it turns it on (see createHandler).
   ['widgetEnabled', ['widget_enabled'], (a, b) => ({ name: 'Widget Enabled', value: nowWas(a ? 'Enabled' : 'Disabled', b ? 'Enabled' : 'Disabled') })],
   ['rulesChannelId', ['rules_channel_id'], (a, b, g) => ({ name: 'Rules Channel Location', value: nowWas(channel(g, a), channel(g, b)) }), asIs],
   ['publicUpdatesChannelId', ['public_updates_channel_id'], (a, b, g) => ({ name: 'Public Updates Channel Location', value: nowWas(channel(g, a), channel(g, b)) }), asIs],
@@ -65,10 +66,11 @@ const PROPS = [
 ]
 // A setting's value when Discord sends a change of it with no new value (reset to its default).
 const MISSING = { verificationLevel: 0, explicitContentFilter: 0, defaultMessageNotifications: 0 }
-// Settings not compared or shown, with an audit-log key: [property, audit-log change key, (guild) =>
-// value, its value when Discord sends none]. When the event shows one unchanged, it is held (an entry
-// changing it is not for this event); when it changed, an entry with its key must have it as it is now
-// (and was, where the entry has the old value).
+// Settings with an audit-log key that are not shown, and whose change alone is not logged: [property,
+// audit-log change key, (guild) => value, its value when Discord sends none]. They are still compared
+// with an entry: when the event shows one unchanged, it is held (an entry changing it is not for this
+// event, one listing it unchanged may be); when it changed, an entry with its key (an optional one) must
+// have it as it is now (and was, where the entry has the old value).
 const HELD = [
   ['banner', 'banner_hash', g => g.banner],
   ['vanityURLCode', 'vanity_url_code', g => g.vanityURLCode],
@@ -107,12 +109,15 @@ function createHandler ({ send, findEntry = findAuditEntry, wait = ms => new Pro
     const since = now()
     // A setting counts as changed when what is compared differs: as shown (null and false both show
     // "Disabled"), or as it is (see asIs). The widget setting was not known when it was null (Discord
-    // sent no widget_enabled before), so a change from null is not one: the first update after a start
-    // would show a widget left on as just enabled.
+    // sent no widget_enabled before), so a change from null is not one by itself: the first update after
+    // a start would show a widget left on as just enabled. From null to on (which shows differently), it
+    // is shown only when the entry for this event turns it on (see widgetFits below). From null to off
+    // shows the same, so it is not looked up: most servers have the widget off, and their first update
+    // after a start would otherwise look for an entry each.
     const same = prop => compare(prop, newGuild)
     const changed = PROPS.filter(([prop]) => !(prop === 'widgetEnabled' && was[prop] === null) && same(prop)(state[prop]) !== same(prop)(was[prop]))
-    if (!changed.length) return
-    const fields = changed.map(([prop, , field]) => field(state[prop], was[prop], newGuild))
+    const widgetOnFromNull = was.widgetEnabled === null && same('widgetEnabled')(state.widgetEnabled) !== same('widgetEnabled')(null)
+    if (!changed.length && !widgetOnFromNull) return
 
     // The entry for this change: it changes a setting that changed here, from the value it had to the
     // value it has now (see changesFit). So two people who change settings moments apart, the same one
@@ -127,6 +132,18 @@ function createHandler ({ send, findEntry = findAuditEntry, wait = ms => new Pro
     for (const [prop, ks, , , opt = []] of changed) {
       for (const k of [...ks, ...opt]) fits.set(k, testOf(prop))
       for (const k of opt) optional.add(k)
+    }
+    // The widget setting from not known to on: a `widget_enabled` change must turn it on; its old value
+    // cannot be compared with the bot's. It turns it on unless it lists it unchanged (on to on; a missing
+    // old value reads as off). With another setting changed, the key is optional, and a change of it
+    // that lists it unchanged still fits (a no-op) but is not shown. With nothing else changed, the
+    // entry must have the key and turn the widget on, which is then all it shows.
+    const widget = same('widgetEnabled')
+    const widgetTurnsOn = c => widget(c.old) !== widget(c.new)
+    const widgetFits = c => widget(c.new) === widget(state.widgetEnabled) && (changed.length > 0 || widgetTurnsOn(c))
+    if (widgetOnFromNull) {
+      fits.set('widget_enabled', widgetFits)
+      if (changed.length) optional.add('widget_enabled')
     }
     // The widget channel is known once Discord has sent the widget settings (widget_enabled comes with
     // widget_channel_id, which is null for no channel), or when it is set.
@@ -148,7 +165,7 @@ function createHandler ({ send, findEntry = findAuditEntry, wait = ms => new Pro
         optional.add(k)
       }
     }
-    const anyEntry = changed.every(([, k]) => !k.length)
+    const anyEntry = changed.length > 0 && changed.every(([, k]) => !k.length)
     const look = () => findEntry(newGuild, {
       type: AuditLogEvent.GuildUpdate,
       targetId: newGuild.id,
@@ -164,6 +181,12 @@ function createHandler ({ send, findEntry = findAuditEntry, wait = ms => new Pro
       entry = await look()
     }
     if (!entry) return
+    const widgetChange = widgetOnFromNull ? entry.changes?.find(c => c.key === 'widget_enabled') : undefined
+    const widgetShown = widgetChange !== undefined && widgetTurnsOn(widgetChange)
+    // The widget, when shown, is shown from off: the entry turned it on. (With nothing else changed, the
+    // entry turned it on, see widgetFits, so there is always a field.)
+    const fields = PROPS.filter(p => changed.includes(p) || (p[0] === 'widgetEnabled' && widgetShown))
+      .map(([prop, , field]) => field(state[prop], prop === 'widgetEnabled' ? false : was[prop], newGuild))
     const user = entry.executor ?? null
     await send({
       guildID: newGuild.id,

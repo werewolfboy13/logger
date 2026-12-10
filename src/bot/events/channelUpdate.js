@@ -1,6 +1,6 @@
 const { Events, AuditLogEvent, ChannelType, OverwriteType, PermissionFlagsBits, VideoQualityMode } = require('discord.js')
 const escape = require('markdown-escape')
-const { findAuditEntry, changesFit, fitsSetting, fitsBits } = require('../utils/auditLog')
+const { findAuditEntry, changesFit, fitsSetting, fitsBits, bitsOf } = require('../utils/auditLog')
 const { getAuthorField, idField, fitFields, embedSize } = require('../utils/embeds')
 const { colorOf, canUseExternalEmojis } = require('../utils/changeLogs')
 const { FLAG_NAMES } = require('../utils/permissions')
@@ -46,6 +46,9 @@ const PROPS = [
   // the last one it saw, so after a reset to automatic the bot's copy can still say 720p.
   ['videoQualityMode', 'Video Quality Mode', 'video_quality_mode', v => v === VideoQualityMode.Full ? '720p' : 'Automatic']
 ]
+// A setting's value when Discord sends a change of it with no value (its default), where the text it is
+// shown as does not already read a missing value as the default (as for slow mode, bitrate and NSFW).
+const MISSING = { type: ChannelType.GuildText }
 
 // A server channel changed: its settings, or its permission overwrites (one created, removed or
 // changed), with who did it from the audit log. Not logged, as upstream: ignored channels, changes made
@@ -137,19 +140,21 @@ function createHandler ({ client, send, findEntry = findAuditEntry, wait = ms =>
         parts.push({ fields: chunkLines(truncate(title, 200), lines), color })
       }
     }
-    if (!settingFields.length && !parts.some(p => p.fields.length) && !topic?.description) return
+    // Whether anything is left to show, of these overwrite parts.
+    const loggable = ps => settingFields.length || ps.some(p => p.fields.length) || topic?.description
+    if (!loggable(parts)) return
 
     // The entry for this change, of the type(s) of change seen. A setting change's entry must change a
     // setting that changed here, to the value it has now, and may not change one the event shows
     // unchanged (but video quality, see PROPS); an overwrite's entry must be for an overwrite that
-    // changed here, created or changed with the allow and deny it has now, removed with the allow and
-    // deny it had. An allow or deny Discord sent without a value is read as none ('0'). A change's entry
-    // lists only the side (allow or deny) that changed, so it must also change a side that changed here:
-    // else someone's earlier change of the other side, which still shows its value, would fit; a side
-    // it lists that did not change here must be a no-op. Old values, where the entry has them, must be
-    // what the channel had (see changesFit), and for an allow or deny on the bits that changed here (see
-    // fitsBits).
-    const settingTest = ([prop, , , show]) => fitsSetting({ now: state[prop], was: was[prop], same: (a, b) => show(a) === show(b) })
+    // changed here, created or changed with the allow and deny it has now, removed with (at least) the
+    // allow and deny it had (see deleteFits). An allow or deny Discord sent without a value is read as
+    // none. A change's entry lists only the side (allow or deny) that changed, so it must also change a
+    // side that changed here: else someone's earlier change of the other side, which still shows its
+    // value, would fit; a side it lists that did not change here must be a no-op. Old values, where the
+    // entry has them, must be what the channel had (see changesFit), and for an allow or deny on the bits
+    // that changed here (see fitsBits).
+    const settingTest = ([prop, , , show]) => fitsSetting({ now: state[prop], was: was[prop], read: v => v ?? MISSING[prop], same: (a, b) => show(a) === show(b) })
     const topicTest = fitsSetting({ now: state.topic, was: was.topic, same: (a, b) => (a ?? '') === (b ?? '') })
     const fits = new Map(changedProps.map(p => [p[2], settingTest(p)]))
     if (state.topic !== was.topic) fits.set('topic', topicTest)
@@ -157,10 +162,19 @@ function createHandler ({ client, send, findEntry = findAuditEntry, wait = ms =>
     if (state.topic === was.topic) unchanged.set('topic', topicTest)
     // A create or delete entry lists the overwrite as it was made or removed, without a side that is none:
     // a side it leaves out is read as none too, so a later create with nothing set does not fit one that
-    // allows something.
-    const wholeFits = (e, ow, side) => ['allow', 'deny'].every(k => {
+    // allows something. A create's sides must be the overwrite as it is now, in full. A delete's sides are
+    // Discord's copy of the overwrite, which may have bits the bot's copy lacks (bits Discord added on its
+    // side, as when it split Pin Messages from Manage Messages, see fitsBits): each side must have every
+    // bit the bot's copy had, and may have more, so a later delete of the same overwrite re-created with
+    // fewer bits does not fit.
+    const sideOf = (e, k, side) => {
       const c = (e.changes ?? []).find(c => c.key === k)
-      return String(c && side in c ? c[side] : '0') === String(ow[k])
+      return c && side in c ? c[side] : undefined
+    }
+    const createFits = (e, ow) => ['allow', 'deny'].every(k => String(sideOf(e, k, 'new') ?? '0') === String(ow[k]))
+    const deleteFits = (e, ow) => ['allow', 'deny'].every(k => {
+      const bits = bitsOf(sideOf(e, k, 'old'))
+      return bits !== null && (ow[k] & ~bits) === 0n
     })
     const updateFits = (e, id) => {
       const [now, before] = [state.overwrites.get(id), was.overwrites.get(id)]
@@ -173,10 +187,10 @@ function createHandler ({ client, send, findEntry = findAuditEntry, wait = ms =>
     const matches = e => {
       const id = e.extra?.id
       if (e.action === AuditLogEvent.ChannelUpdate) return changesFit(e, fits, { unchanged })
-      if (e.action === AuditLogEvent.ChannelOverwriteCreate) return createdIds.has(id) && wholeFits(e, state.overwrites.get(id), 'new')
-      if (e.action === AuditLogEvent.ChannelOverwriteDelete) return removedIds.has(id) && wholeFits(e, was.overwrites.get(id), 'old')
-      if (e.action === AuditLogEvent.ChannelOverwriteUpdate) return updatedIds.has(id) && updateFits(e, id)
-      return false
+      if (e.action === AuditLogEvent.ChannelOverwriteCreate) return createdIds.has(id) && createFits(e, state.overwrites.get(id))
+      if (e.action === AuditLogEvent.ChannelOverwriteDelete) return removedIds.has(id) && deleteFits(e, was.overwrites.get(id))
+      // The only other type looked up (see types below): ChannelOverwriteUpdate.
+      return updatedIds.has(id) && updateFits(e, id)
     }
     // One fetch per type, so other activity in this server (a burst of bans) does not push this entry out
     // of the page; usually one type changed. The newest fitting entry is taken.
@@ -198,7 +212,6 @@ function createHandler ({ client, send, findEntry = findAuditEntry, wait = ms =>
     // second look too, so the updates for a deleted role's overwrites that arrive before the role delete
     // do not look again for nothing.
     const keptParts = () => parts.filter(p => !(p.removal && roleGone(p.removal.id, p.removal.type)))
-    const loggable = kept => settingFields.length || kept.some(p => p.fields.length) || topic?.description
     let entry = await look()
     if (!entry) {
       await wait(RETRY_MS)

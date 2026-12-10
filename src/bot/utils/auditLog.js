@@ -58,9 +58,12 @@ function changeOf (entry, key) {
 //             unchanged, so an entry with a change that fails its test is not this one, whatever else it
 //             has: of two people who made the same change moments apart, one together with another
 //             setting, each is credited only with their own.
-//   optional  keys in fits that Discord may or may not log (a role's emoji, a server's features): when
-//             an entry has one, its change must fit too, but it does not count as having a key of this
-//             event, which only the other keys do.
+//   optional  keys in fits that an entry for this event may or may not have: settings Discord may or may
+//             not log (a role's emoji, a server's features), and changed settings that are not shown (a
+//             server's settings in guildUpdate's HELD, a role's flags, the second and third colours of a
+//             role), and a server's widget turned on from not known beside another change. When an entry
+//             has one, its change must fit too, but it does not count as having a key of this event,
+//             which only the other keys do.
 //   anyKey    only changes with no key (or only optional keys) were seen, so an entry with none of the
 //             other keys may still be this one. (When a setting with a key changed too, the entry for
 //             the event has that key, so the caller leaves anyKey off.)
@@ -112,4 +115,4 @@ function fitsBits ({ now, was }) {
   }
 }
 
-module.exports = { findAuditEntry, changeOf, changesFit, fitsSetting, fitsBits, AuditLogEvent }
+module.exports = { findAuditEntry, changeOf, changesFit, fitsSetting, fitsBits, bitsOf, AuditLogEvent }

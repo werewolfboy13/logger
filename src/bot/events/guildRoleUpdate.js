@@ -31,7 +31,7 @@ const PROPS = [
   ['managed', 'Managed', [], String]
 ]
 // A setting's value when Discord sends a change of it with no value (its default).
-const MISSING = { hoist: false, mentionable: false, color: 0, flags: 0 }
+const MISSING = { hoist: false, mentionable: false, color: 0 }
 // The colours of a role in a `colors` audit-log change ({ primary_color, secondary_color,
 // tertiary_color }), in case Discord logs a colour edit under that key rather than `color`. A missing
 // value is no colours (the main one 0).
@@ -75,15 +75,19 @@ function createHandler ({ send, findEntry = findAuditEntry, wait = ms => new Pro
     for (const [prop, , ks, show, opt = []] of changed) {
       for (const k of [...ks, ...opt].filter(k => k !== 'colors')) {
         fits.set(k, k === 'color'
-          // Discord's `color` change carries only the main colour; it must change it.
+          // Discord's `color` change carries only the main colour; it must change it. Unlike the old value
+          // fitsSetting compares with the bot's copy (and skips when the entry has none), this compares
+          // the entry with itself, so a missing old value is read as Discord's: no colour (0). An entry
+          // from no colour to no colour is a no-op, not this change (a removal's entry has the old colour).
           ? c => fitsSetting({ now: state.color, was: was.color, read: read('color') })(c) && read('color')(c.old) !== read('color')(c.new)
           : fitsSetting({ now: state[prop], was: was[prop], read: read(prop), same: (a, b) => show(a) === show(b) }))
       }
       for (const k of opt) optional.add(k)
     }
     // A `colors` change must fit the colours (see colorsTest), and it must change a colour that changed
-    // here, so an edit of only the second colour does not fit a change of the main one. Without a change of the main colour it is optional, as the other colours are not
-    // shown.
+    // here, so an edit of only the second colour does not fit a change of the main one (missing old
+    // colours are read as none, as for `color`). Without a change of the main colour it is optional, as
+    // the other colours are not shown.
     const colorsChanged = COLORS.filter(([prop]) => state[prop] !== was[prop]).map(([prop]) => prop)
     if (colorsChanged.length) {
       const test = colorsTest(state, was)

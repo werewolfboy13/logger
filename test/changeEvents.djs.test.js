@@ -1093,3 +1093,199 @@ test('a features change of only ENHANCED_ROLE_COLORS, GUILD_TAGS or PIN_PERMISSI
     assert.equal(calls.length, 1, features.join())
   }
 })
+
+// review round 6
+
+// Discord added Pin Messages to the overwrite on its side, without an update the bot saw. A moderator
+// then removes the overwrite: Discord's delete entry lists the allow Discord had, with more bits than the
+// bot's copy.
+test('credit: an overwrite removal is credited to its entry, though the bot\'s copy of the allow is stale', async () => {
+  const { client, guild } = setup([rawChannel({ permission_overwrites: [{ id: '500', type: 0, allow: stale, deny: '0' }] })])
+  const { old, updated } = client.actions.ChannelUpdate.handle(rawChannel({ permission_overwrites: [] }))
+  const entry = { at: T0 - 100, user_id: '401', action_type: AuditLogEvent.ChannelOverwriteDelete, target_id: '600', options: mods, changes: [{ key: 'id', old_value: '500' }, { key: 'type', old_value: 0 }, { key: 'allow', old_value: migrated }, { key: 'deny', old_value: '0' }] }
+  fakeAudit(guild, () => [entry], [T0 + 10, T0 + 3010])
+  const send = recorder()
+  await load('channelUpdate').createHandler({ client: clientFor(client), ...deps(send, { now: () => T0 }) })(old, updated)
+  assert.equal(fieldsOf(send.sent[0])['Overwrite Removed'], 'For: role Mods')
+  assert.match(idOf(send.sent[0]), /User = 401/)
+})
+
+// Each side of a delete entry must have every bit the bot's copy had: A (401) removes an overwrite that
+// denied Send Messages, and A's entry is late; B's (402) 1 s later removes the same overwrite, re-created
+// without the deny.
+test('credit: an overwrite removal is not credited to a later removal of it without the deny it had', async () => {
+  const { client, guild } = setup([rawChannel({ permission_overwrites: [{ id: '500', type: 0, allow: String(P.ViewChannel), deny: String(P.SendMessages) }] })])
+  const { old, updated } = client.actions.ChannelUpdate.handle(rawChannel({ permission_overwrites: [] }))
+  const removal = (at, userId, deny) => ({ at, user_id: userId, action_type: AuditLogEvent.ChannelOverwriteDelete, target_id: '600', options: mods, changes: [{ key: 'id', old_value: '500' }, { key: 'type', old_value: 0 }, { key: 'allow', old_value: String(P.ViewChannel) }, { key: 'deny', old_value: deny }] })
+  fakeAudit(guild, clock => clock >= T0 + 2000 ? [removal(T0 + 1000, '402', '0'), removal(T0 - 100, '401', String(P.SendMessages))] : [], [T0 + 10, T0 + 3010])
+  const send = recorder()
+  await load('channelUpdate').createHandler({ client: clientFor(client), ...deps(send, { now: () => T0 }) })(old, updated)
+  assert.match(idOf(send.sent[0]), /User = 401/)
+})
+
+// A (401) removes the Mods overwrite, and A's entry is late; B (402) removes the member overwrite 1 s
+// later, which this event still shows. B's entry has the member overwrite's allow and deny as the bot's
+// copy had them, but it is not for an overwrite this event removed.
+test('credit: an overwrite removal is not credited to a later removal of another overwrite', async () => {
+  const member = { id: '400', type: 1, allow: String(P.ViewChannel), deny: '0' }
+  const { client, guild } = setup([rawChannel({ permission_overwrites: [{ id: '500', type: 0, allow: String(P.ViewChannel), deny: '0' }, member] })])
+  const { old, updated } = client.actions.ChannelUpdate.handle(rawChannel({ permission_overwrites: [member] }))
+  const b = { at: T0 + 1000, user_id: '402', action_type: AuditLogEvent.ChannelOverwriteDelete, target_id: '600', options: { id: '400', type: '1' }, changes: [{ key: 'id', old_value: '400' }, { key: 'type', old_value: 1 }, { key: 'allow', old_value: String(P.ViewChannel) }, { key: 'deny', old_value: '0' }] }
+  fakeAudit(guild, clock => clock >= T0 + 2000 ? [b] : [], [T0 + 10, T0 + 3010])
+  const send = recorder()
+  await load('channelUpdate').createHandler({ client: clientFor(client), ...deps(send, { now: () => T0 }) })(old, updated)
+  assert.equal(fieldsOf(send.sent[0])['Overwrite Removed'], 'For: role Mods')
+  assert.doesNotMatch(idOf(send.sent[0]), /User = 402/)
+})
+
+// Channel settings are compared as shown: a region reset to automatic, in Discord's documented shape
+// (new_value left out for null), and a video quality change from a copy that never had the mode (null),
+// whose entry's old value is 1 (automatic).
+const rawVoice = (extra = {}) => ({ id: '610', type: 2, guild_id: '100', name: 'Voice', position: 4, nsfw: false, rate_limit_per_user: 0, bitrate: 64000, user_limit: 0, rtc_region: null, permission_overwrites: [], ...extra })
+test('a voice region reset to automatic and a first video quality change are credited to their entries', async () => {
+  for (const [before, after, change] of [
+    [{ rtc_region: 'rotterdam' }, { rtc_region: null }, { key: 'rtc_region', old_value: 'rotterdam' }],
+    [{}, { video_quality_mode: 2 }, { key: 'video_quality_mode', old_value: 1, new_value: 2 }]
+  ]) {
+    const { client, guild } = setup([rawVoice(before)])
+    const { old, updated } = client.actions.ChannelUpdate.handle(rawVoice(after))
+    fakeAudit(guild, () => [entryOf(T0 - 100, '401', AuditLogEvent.ChannelUpdate, '610', [change])], [T0 + 10, T0 + 3010])
+    const send = recorder()
+    await load('channelUpdate').createHandler({ client: clientFor(client), ...deps(send, { now: () => T0 }) })(old, updated)
+    assert.match(idOf(send.sent[0]), /User = 401/, change.key)
+  }
+})
+
+// Discord leaves a new value out when it is the default; for the channel type that is 0 (text), as the
+// shown text of slow mode, bitrate and the rest reads a missing value as theirs.
+test('an announcement channel turned into a text channel is credited to an entry that leaves the new type out', async () => {
+  const { client, guild } = setup([rawChannel({ type: 5 })])
+  const { old, updated } = client.actions.ChannelUpdate.handle(rawChannel({ type: 0 }))
+  fakeAudit(guild, () => [entryOf(T0 - 100, '401', AuditLogEvent.ChannelUpdate, '600', [{ key: 'type', old_value: 5 }])], [T0 + 10, T0 + 3010])
+  const send = recorder()
+  await load('channelUpdate').createHandler({ client: clientFor(client), ...deps(send, { now: () => T0 }) })(old, updated)
+  assert.equal(fieldsOf(send.sent[0]).Type, 'Now: Text channel\nWas: Announcement channel')
+  assert.match(idOf(send.sent[0]), /User = 401/)
+})
+
+// fitsSetting compares an old value only when the entry has one.
+test('a channel rename is credited to an entry with the new name and no old one', async () => {
+  const { client, guild } = setup()
+  const { old, updated } = client.actions.ChannelUpdate.handle(rawChannel({ name: 'alpha', permission_overwrites: [{ id: '500', type: 0, allow: String(P.ViewChannel | P.SendMessages), deny: '0' }] }))
+  fakeAudit(guild, () => [entryOf(T0 - 100, '401', AuditLogEvent.ChannelUpdate, '600', [{ key: 'name', new_value: 'alpha' }])], [T0 + 10, T0 + 3010])
+  const send = recorder()
+  await load('channelUpdate').createHandler({ client: clientFor(client), ...deps(send, { now: () => T0 }) })(old, updated)
+  assert.equal(fieldsOf(send.sent[0]).Name, 'Now: alpha\nWas: general')
+  assert.match(idOf(send.sent[0]), /User = 401/)
+})
+
+// The second colour is not shown, so a `colors` key for it alone is optional: it is not a key of this
+// event, which a rename's entry must have. A (401) renames the role and sets its second colour, and A's
+// entry is late; B's entry (402) 1 s later has only the same second-colour change.
+test('credit: a role rename with a second-colour change is not credited to a later entry with only that colour change', async () => {
+  const { client, guild } = setup()
+  client.actions.GuildRoleUpdate.handle({ guild_id: '100', role: rawRole('500', 'Mods', { color: 255, colors: colors(255) }) })
+  const [oldRole, role] = emitted(client, Events.GuildRoleUpdate, () => client.actions.GuildRoleUpdate.handle({ guild_id: '100', role: rawRole('500', 'X', { color: 255, colors: colors(255, 0xff0000) }) }))
+  const a = entryOf(T0 - 100, '401', AuditLogEvent.RoleUpdate, '500', [{ key: 'name', old_value: 'Mods', new_value: 'X' }, { key: 'colors', old_value: colors(255), new_value: colors(255, 0xff0000) }])
+  const b = entryOf(T0 + 1000, '402', AuditLogEvent.RoleUpdate, '500', [{ key: 'colors', old_value: colors(255), new_value: colors(255, 0xff0000) }])
+  fakeAudit(guild, clock => clock >= T0 + 2000 ? [b, a] : [], [T0 + 10, T0 + 3010])
+  const send = recorder()
+  await load('guildRoleUpdate').createHandler(deps(send, { now: () => T0 }))(oldRole, role)
+  assert.equal(fieldsOf(send.sent[0]).Name, 'Now: X\nWas: Mods')
+  assert.match(idOf(send.sent[0]), /Perpetrator = 401/)
+})
+
+// A held setting listed unchanged with no new value (Discord's shape for its default) is a no-op: its
+// missing value is read as the default, for a role's hoist and a server's settings not shown.
+test('a role rename is credited to its entry, which lists hoist unchanged at its default with no new value', async () => {
+  const { client, guild } = setup()
+  const [oldRole, role] = emitted(client, Events.GuildRoleUpdate, () => client.actions.GuildRoleUpdate.handle({ guild_id: '100', role: rawRole('500', 'X', { color: 255 }) }))
+  fakeAudit(guild, () => [entryOf(T0 - 100, '401', AuditLogEvent.RoleUpdate, '500', [{ key: 'name', old_value: 'Mods', new_value: 'X' }, { key: 'hoist', old_value: false }])], [T0 + 10, T0 + 3010])
+  const send = recorder()
+  await load('guildRoleUpdate').createHandler(deps(send, { now: () => T0 }))(oldRole, role)
+  assert.match(idOf(send.sent[0]), /Perpetrator = 401/)
+})
+
+for (const change of [{ key: 'premium_progress_bar_enabled', old_value: false, new_value: false }, { key: 'system_channel_flags', old_value: 0, new_value: 0 }]) {
+  test(`a server rename is credited to its entry, which lists ${change.key} at its default though the server never sent it`, async () => {
+    const { client, guild } = setup()
+    const [oldGuild, newGuild] = emitted(client, Events.GuildUpdate, () => client.actions.GuildUpdate.handle({ id: '100', name: 'New' }))
+    assert.equal(newGuild.premiumProgressBarEnabled ?? null, null)
+    assert.equal(newGuild.systemChannelFlags?.bitfield ?? null, null)
+    fakeAudit(guild, () => [entryOf(T0 - 100, '401', AuditLogEvent.GuildUpdate, '100', [{ key: 'name', old_value: 'G', new_value: 'New' }, change])], [T0 + 10, T0 + 3010])
+    const send = recorder()
+    await load('guildUpdate').createHandler(deps(send, { now: () => T0 }))(oldGuild, newGuild)
+    assert.equal(send.sent[0].embeds[0].author.name, 'name401')
+  })
+}
+
+// The guild create carried no widget settings (discord.js keeps null). From null to on, the widget is
+// shown only when the entry for the update turns it on: a widget that was already on is not shown as
+// just enabled (see 'a rename on a server whose widget was already on').
+function widgetOnAfterStart (client, extra = {}) {
+  const [oldGuild, newGuild] = emitted(client, Events.GuildUpdate, () => client.actions.GuildUpdate.handle({ id: '100', widget_enabled: true, widget_channel_id: null, ...extra }))
+  assert.equal(oldGuild.widgetEnabled, null)
+  return [oldGuild, newGuild]
+}
+// The options of each lookup, with the real findAuditEntry.
+const lookups = () => {
+  const calls = []
+  const findEntry = (guild, opts, logger) => { calls.push(opts); return findAuditEntry(guild, opts, logger) }
+  return { calls, findEntry }
+}
+test('server: the first widget toggle after a start is shown when its entry turns the widget on', async () => {
+  for (const change of [{ key: 'widget_enabled', old_value: false, new_value: true }, { key: 'widget_enabled', new_value: true }]) {
+    const { client, guild } = setup()
+    const [oldGuild, newGuild] = widgetOnAfterStart(client)
+    fakeAudit(guild, () => [entryOf(T0 - 100, '401', AuditLogEvent.GuildUpdate, '100', [change])], [T0 + 10, T0 + 3010])
+    const send = recorder()
+    await load('guildUpdate').createHandler(deps(send, { now: () => T0 }))(oldGuild, newGuild)
+    assert.deepEqual(fieldsOf(send.sent[0]), { 'Widget Enabled': '► Now: **Enabled**\n► Was: **Disabled**' }, JSON.stringify(change))
+    assert.equal(send.sent[0].embeds[0].author.name, 'name401')
+  }
+})
+
+test('server: a widget from null to on with no entry turning it on is not logged, after a second look', async () => {
+  const { client, guild } = setup()
+  const [oldGuild, newGuild] = widgetOnAfterStart(client)
+  const calls = countedAudit(guild, () => [], [])
+  const send = recorder()
+  await load('guildUpdate').createHandler(deps(send, { now: () => T0 }))(oldGuild, newGuild)
+  assert.equal(calls.length, 2)
+  assert.equal(send.sent.length, 0)
+
+  // Entries in the window that do not turn the widget on are not this one: the widget channel set (not
+  // known while the widget was not), or the widget listed on to on.
+  const entries = [
+    entryOf(T0 - 100, '401', AuditLogEvent.GuildUpdate, '100', [{ key: 'widget_channel_id', new_value: '600' }]),
+    entryOf(T0 - 100, '401', AuditLogEvent.GuildUpdate, '100', [{ key: 'widget_enabled', old_value: true, new_value: true }]),
+    entryOf(T0 - 100, '401', AuditLogEvent.GuildUpdate, '100', [{ key: 'widget_enabled', old_value: true, new_value: false }])
+  ]
+  const { calls: looked, findEntry } = lookups()
+  fakeAudit(guild, () => [], [T0 + 10, T0 + 3010])
+  await load('guildUpdate').createHandler(deps(send, { now: () => T0, findEntry }))(oldGuild, newGuild)
+  for (const e of entries) assert.equal(looked[0].matches(pageOf(guild, [e]).entries.first()), false, JSON.stringify(e.changes))
+  assert.equal(send.sent.length, 0)
+})
+
+test('server: a rename after a start, whose entry lists the widget on to on, shows only the name', async () => {
+  const { client, guild } = setup()
+  const [oldGuild, newGuild] = widgetOnAfterStart(client, { name: 'New' })
+  fakeAudit(guild, () => [entryOf(T0 - 100, '401', AuditLogEvent.GuildUpdate, '100', [{ key: 'name', old_value: 'G', new_value: 'New' }, { key: 'widget_enabled', old_value: true, new_value: true }])], [T0 + 10, T0 + 3010])
+  const { calls, findEntry } = lookups()
+  const send = recorder()
+  await load('guildUpdate').createHandler(deps(send, { now: () => T0, findEntry }))(oldGuild, newGuild)
+  assert.deepEqual(Object.keys(fieldsOf(send.sent[0])), ['Name'])
+  assert.equal(send.sent[0].embeds[0].author.name, 'name401')
+  // The widget key is optional with the name changed: an entry with only it is not for this rename.
+  assert.equal(calls[0].matches(pageOf(guild, [entryOf(T0, '402', AuditLogEvent.GuildUpdate, '100', [{ key: 'widget_enabled', old_value: false, new_value: true }])]).entries.first()), false)
+})
+
+test('server: a rename after a start, whose entry also turns the widget on, shows both', async () => {
+  const { client, guild } = setup()
+  const [oldGuild, newGuild] = widgetOnAfterStart(client, { name: 'New' })
+  fakeAudit(guild, () => [entryOf(T0 - 100, '401', AuditLogEvent.GuildUpdate, '100', [{ key: 'name', old_value: 'G', new_value: 'New' }, { key: 'widget_enabled', old_value: false, new_value: true }])], [T0 + 10, T0 + 3010])
+  const send = recorder()
+  await load('guildUpdate').createHandler(deps(send, { now: () => T0 }))(oldGuild, newGuild)
+  assert.deepEqual(fieldsOf(send.sent[0]), { Name: '► Now: **New**\n► Was: **G**', 'Widget Enabled': '► Now: **Enabled**\n► Was: **Disabled**' })
+})
