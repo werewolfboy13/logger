@@ -169,17 +169,20 @@ Docker Hardened Images databases below). Redis holds only a cache.
 server's settings.**
 
 Back up (replace `logger` with your `PGUSER` and `PGDATABASE` if you changed them). Each run writes a
-new file named with the date and time, so it never overwrites an earlier backup. `umask 077` makes
-the file readable only by you from the start, since it holds every server's settings, and the second
-command checks the whole dump:
+new file named with the date and time and never replaces an existing one. `umask 077` makes the file
+readable only by you from the start, since it holds every server's settings. The dump is written to
+a `.part` file, checked in full, and only then given its final name:
 
 ```bash
-(umask 077 && f=logger-$(date +%F-%H%M%S).dump && { docker compose exec -T postgres pg_dump -U logger -d logger -Fc > "$f" && \
-  docker compose exec -T postgres pg_restore -f - < "$f" > /dev/null && echo "Dump OK: $f" || { rm -f -- "$f"; echo "Backup failed, nothing kept"; false; }; })
+(umask 077 && f=logger-$(date +%F-%H%M%S).dump && if [ ! -e "$f" ] && docker compose exec -T postgres pg_dump -U logger -d logger -Fc > "$f.part" && \
+  docker compose exec -T postgres pg_restore -f - < "$f.part" > /dev/null && mv -- "$f.part" "$f"; then echo "Dump OK: $f"; else rm -f -- "$f.part"; echo "Backup failed, nothing kept"; false; fi)
 ```
 
-It prints `Dump OK` with the file's name. If anything fails, it deletes only the file this run
-created, prints `Backup failed, nothing kept`, and earlier backups are untouched.
+Only a run that prints `Dump OK` with a file name made a backup. A failed run prints
+`Backup failed, nothing kept` and removes its `.part` file (a second run in the same second fails
+this way: run it again). A run you interrupt (Ctrl-C, a closed
+terminal) can leave a `logger-*.dump.part` file behind: delete it. Files ending in `.dump` are always
+complete, checked backups.
 
 Keep a copy of `AES_KEY` with the backups: the stored messages in them can't be read without it.
 
