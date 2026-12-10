@@ -19,16 +19,26 @@ csh, tcsh or fish. On Windows, use WSL or Git Bash: PowerShell can't pass the bi
 through `<`, and Windows PowerShell 5.1's `>` corrupts them.
 
 1. Make a folder in your home folder on the main disk (not on a USB drive formatted exFAT or FAT32,
-   or a network share: see Backups) and download the two files:
+   or a network share: see Backups) and download the two files. Paste it as one block:
 
    ```bash
-   mkdir ~/logger && cd ~/logger
-   curl -fsSLO https://raw.githubusercontent.com/werewolfboy13/logger/development/compose.yaml
-   curl -fsSL -o .env https://raw.githubusercontent.com/werewolfboy13/logger/development/env.example
-   chmod 600 .env
+   if [ -e ~/logger ]; then echo "~/logger already exists: nothing was downloaded"; else
+     mkdir ~/logger && cd ~/logger &&
+     curl -fsSLO https://raw.githubusercontent.com/werewolfboy13/logger/development/compose.yaml &&
+     curl -fsSL -o .env https://raw.githubusercontent.com/werewolfboy13/logger/development/env.example &&
+     chmod 600 .env
+   fi
    ```
 
    `chmod 600` makes `.env` readable only by you: it will hold the bot token and passwords.
+
+   If it says `~/logger already exists`, nothing was downloaded and nothing was changed:
+   - If that folder is your current setup, keep using it. Don't download `env.example` into it
+     again: that would replace your `.env` and its keys.
+   - If it is the old folder from "Moving from upstream's `docker-compose.yml`" below, rename it
+     (`mv ~/logger ~/logger-old`) and paste the block again.
+   - If it is left from a run of this block that stopped at a download, delete it (`rm -r ~/logger`)
+     and paste the block again.
 
 2. Create the bot in the [Discord developer portal](https://discord.com/developers/applications):
    - **New Application**, then **Bot**. Copy the token (**Reset Token**).
@@ -113,12 +123,17 @@ through `<`, and Windows PowerShell 5.1's `>` corrupts them.
 
 ## Building from source
 
-Clone into your home folder on the main disk, for the same reasons as in step 1 of the quick start:
+Clone into your home folder on the main disk, for the same reasons as in step 1 of the quick start.
+Paste it as one block:
 
 ```bash
-cd ~ && git clone https://github.com/werewolfboy13/logger && cd logger
-cp env.example .env && chmod 600 .env
+cd ~ && git clone https://github.com/werewolfboy13/logger && cd logger &&
+  cp env.example .env && chmod 600 .env
 ```
+
+If it stops with `destination path 'logger' already exists` (for example because you started the
+quick start first), nothing was changed. Rename that folder (`mv ~/logger ~/logger-pull`), paste the
+block again, and copy the values you need from `~/logger-pull/.env`.
 
 Do steps 2 and 3 of the quick start: create the bot (with its two intents) and fill in `.env`.
 
@@ -160,8 +175,16 @@ To stay on one version, set `LOGGER_TAG` in `.env` (for example `LOGGER_TAG=3.4`
 or `3.4.0` exactly). `latest` is the newest release; `edge` follows the development branch and may
 break.
 
-`compose.yaml` pins Postgres and Redis by digest. Download a newer `compose.yaml` to update them (and
-a newer `compose.dhi.yaml` too if you use the Docker Hardened Images databases).
+`compose.yaml` pins Postgres and Redis by digest. To update them, download a newer `compose.yaml`
+(only that file: never download `env.example` over your `.env`), then run the two update commands
+above:
+
+```bash
+cd ~/logger && curl -fsSLO https://raw.githubusercontent.com/werewolfboy13/logger/development/compose.yaml
+```
+
+If you use the Docker Hardened Images databases, also download a newer `compose.dhi.yaml` the same
+way (`curl -fsSLO https://raw.githubusercontent.com/werewolfboy13/logger/development/compose.dhi.yaml`).
 
 ## Backups
 
@@ -197,22 +220,28 @@ be readable by other users even when a backup succeeds.
 
 If the logger folder is on such a drive or share, move the whole folder, with its hidden `.env`, to
 your home folder, then make the secrets private again (those drives don't keep that setting). Put the
-folder's current path in the first line, and add the name of each `.dump` file you moved to the last
-one:
+folder's current path in the first line, in quotes (or drag the folder into the terminal to type it),
+and add the name of each `.dump` file you moved to the end. If the folder isn't called `logger`, use
+its real name after `~/`. Paste it as one block:
 
 ```bash
-mv /path/to/logger ~/
-cd ~/logger
-chmod 600 .env
+mv "/path/to/logger" ~/ &&
+  cd ~/logger &&
+  chmod 600 .env
 ```
 
-Delete any leftover `.part` file. If you copied the folder instead (a file manager does that between
-drives), delete the old folder from the drive: its `.env` holds your secrets. The database is in a
-Docker volume, not in the folder, and `compose.yaml` names the project, so the moved folder runs the
-same stack, even while it is running. Use only the moved folder from then on. Back up there, and copy
-the `.dump` file to the drive if you want a copy on it.
+If `mv` says `Directory not empty`, a different `~/logger` already exists and nothing was moved:
+check what it is, rename it, and paste the block again.
 
-Keep a copy of `AES_KEY` with the backups: the stored messages in them can't be read without it.
+Delete any leftover `.part` file. If you copied the folder instead (a file manager does that between
+drives), delete the old folder from the drive and empty the Trash: its `.env` holds your secrets. The
+database is in a Docker volume, not in the folder, and `compose.yaml` names the project, so the moved
+folder runs the same stack, even while it is running. Use only the moved folder from then on. Back up
+there, and copy the `.dump` file to the drive if you want a copy on it: anyone who has the drive can
+read it.
+
+Keep a copy of `AES_KEY` with the backups, somewhere private: the stored messages in them can't be
+read without it.
 
 Restore into a running stack (put your backup's file name in both places). Paste it as one block:
 the first command checks the dump before anything is touched, and `--single-transaction` makes the
@@ -317,9 +346,9 @@ Again, delete `logger-switch.dump` or keep it somewhere safe once you're happy.
 You need Node 26, Postgres 14 or newer, and Redis.
 
 ```bash
-git clone https://github.com/werewolfboy13/logger && cd logger
-cp env.example .env && chmod 600 .env
-npm ci --omit=dev
+cd ~ && git clone https://github.com/werewolfboy13/logger && cd logger &&
+  cp env.example .env && chmod 600 .env &&
+  npm ci --omit=dev
 ```
 
 Fill in `.env` with `PGHOST=localhost` and `REDIS_HOST=localhost`. Register the slash commands (once,
@@ -405,7 +434,9 @@ Windows doesn't need it.
    docker compose down
    ```
 
-2. Set up the new stack as in the quick start, but copy `BOT_TOKEN`, `PGUSER`, `PGPASSWORD`,
+2. If the old folder is `~/logger`, rename it first (`mv ~/logger ~/logger-old`), so the quick
+   start makes a new folder instead of stopping; the old `.env` is then `~/logger-old/.env`.
+   Set up the new stack as in the quick start, but copy `BOT_TOKEN`, `PGUSER`, `PGPASSWORD`,
    `PGDATABASE` and, above all, **the old `AES_KEY`** from the old `.env`. Add a `REDIS_PASSWORD`.
    Don't start it yet, and copy `logger.dump` next to the new `compose.yaml`.
 
