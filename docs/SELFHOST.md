@@ -41,13 +41,13 @@ through `<`, and Windows PowerShell 5.1's `>` corrupts them.
      unable to stop it from the folder.
    - If `ls -ld ~/logger` shows `->`, it is a link to a folder elsewhere, for example on a drive
      that isn't plugged in. Plug the drive in and use that setup (see Backups if it is an exFAT or
-     FAT32 drive). Only if that setup never ran on this computer, remove the link (`rm ~/logger`)
-     and paste the block again: if it did run, its database is still in Docker, and a new setup
-     needs that setup's `PGPASSWORD` and `AES_KEY`.
-   - If it is left from a run of this block that stopped at a download, `ls -lA ~/logger` shows
-     nothing or only `compose.yaml` (and possibly a `.env` you never filled in). Only then remove
-     it with `rm -f ~/logger/compose.yaml ~/logger/.env && rmdir ~/logger`, and paste the block
-     again.
+     FAT32 drive). If `docker volume ls` lists no volume starting with `logger_pgdata`, that setup
+     never ran on this computer: remove the link (`rm ~/logger`) and paste the block again. If it
+     lists one, that setup's database is still in Docker, and any new setup needs that setup's
+     `PGPASSWORD` and `AES_KEY`, so get them from the drive first.
+   - If it is left from a run of this block that stopped at a download, move it aside rather than
+     deleting it: `mv ~/logger ~/logger-partial` (use a name that doesn't exist yet), then paste the
+     block again. Delete `~/logger-partial` once the new setup works.
 
 2. Create the bot in the [Discord developer portal](https://discord.com/developers/applications):
    - **New Application**, then **Bot**. Copy the token (**Reset Token**).
@@ -251,11 +251,10 @@ be readable by other users even when a backup succeeds.
 If the logger folder is on such a drive or share, move the whole folder, with its hidden `.env`, to
 your home folder, then make the secrets private again (those drives don't keep that setting). If
 `~/logger` is a link to that folder, remove the link first (`rm ~/logger`). Edit the block before
-pasting it: put the folder's current path in the first line, in quotes (or delete
-`"/path/to/logger"`, quotes included, and drag the folder into its place), and add the name of each
-`.dump` file you moved to the end of the last line. If the folder isn't called `logger`, use its
-real name in the second line, in quotes if it has spaces (`cd ~/"My Bot"`). Then paste it as one
-block:
+pasting it: put the folder's current path in the first line, in quotes (to see the path, drag the
+folder onto the terminal window), and add the name of each `.dump` file you moved to the end of the
+last line. If the folder isn't called `logger`, use its real name in the second line, in quotes if
+it has spaces (`cd ~/"My Bot"`). Then paste it as one block:
 
 ```bash
 command mv "/path/to/logger" ~/ &&
@@ -267,7 +266,16 @@ If the `mv:` line says `Directory not empty`, a different `~/logger` already exi
 moved: check what it is, rename it (to a name that doesn't exist yet), and paste the block again. If
 the `mv:` line says `No such file or directory`, the path in the first line is wrong and nothing was
 moved: fix it and paste the block again. If instead `cd` or `chmod` reports an error, the folder was
-moved: fix that line and run it and the lines after it, not the whole block.
+moved: fix that line and run it and the lines after it, not the whole block. If the `mv:` line says
+`are identical` or `cannot overwrite non-directory`, `~/logger` is still a link to the folder and
+nothing was moved: remove the link (`rm ~/logger`) and paste the block again.
+
+If the moved folder is a clone (Building from source), also run this in it, or `git pull` will fail
+on file modes and macOS's `._` files that the drive added:
+
+```bash
+git config core.fileMode false && find . -name '._*' -type f -delete
+```
 
 Delete any leftover `.part` file. If you copied the folder instead (a file manager does that between
 drives), delete the old folder from the drive and empty the Trash: its `.env` holds your secrets. The
@@ -304,7 +312,8 @@ use `logger` as the Postgres user and database; put yours in if you changed `PGU
 ### Switching to DHI
 
 1. While the bot is still running, download `compose.dhi.yaml` next to `compose.yaml` (a clone
-   already has it) and pull the DHI images. This checks the file and your `dhi.io` login before
+   already has it: skip the `curl` line, since a downloaded copy would block a later `git pull`) and
+   pull the DHI images. This checks the file and your `dhi.io` login before
    anything is stopped:
 
    ```bash
@@ -389,8 +398,8 @@ cd ~ && git clone https://github.com/werewolfboy13/logger && cd ~/logger &&
 
 If it stops at `npm ci`, fix the cause and run `cd ~/logger && npm ci --omit=dev`; don't paste the
 block again. If it stops with `destination path 'logger' already exists`, nothing was changed: if
-that is this block's own earlier run, carry on in `~/logger` (run the `npm ci` line if it never
-finished); otherwise see the same note in "Building from source".
+that is this block's own earlier run, carry on in `~/logger` (if `npm ci` never finished, run
+`cd ~/logger && npm ci --omit=dev`); otherwise see the same note in "Building from source".
 
 Fill in `.env` with `PGHOST=localhost` and `REDIS_HOST=localhost`. Register the slash commands (once,
 and again after an update that changes them), then start the bot, which runs in the foreground:
@@ -479,11 +488,13 @@ Windows doesn't need it.
 
 2. If the old folder is `~/logger`, rename it now that its stack is stopped
    (`mv ~/logger ~/logger-old`; pick a name that doesn't exist yet), so the quick start makes a new
-   folder instead of stopping; the old `.env` is then `~/logger-old/.env`. Set up the new stack as
-   in the quick start (or Building from source, but run `docker compose build` instead of its
-   `docker compose up -d --build`), but copy `BOT_TOKEN`, `PGUSER`, `PGPASSWORD`, `PGDATABASE` and,
-   above all, **the old `AES_KEY`** from the old `.env`. Add a `REDIS_PASSWORD`. Don't start it yet,
-   and copy `logger.dump` next to the new `compose.yaml`.
+   folder instead of stopping; the old `.env` is then `~/logger-old/.env`.
+
+   Set up the new stack as in the quick start, copying `BOT_TOKEN`, `PGUSER`, `PGPASSWORD`,
+   `PGDATABASE` and, above all, **the old `AES_KEY`** from the old `.env`. Add a `REDIS_PASSWORD`.
+   Don't start it yet, and copy `logger.dump` next to the new `compose.yaml`. If you build from a
+   clone (Building from source), fill in `.env` the same way, then run `docker compose build`
+   instead of its `docker compose up -d --build`.
 
 3. Start only Postgres, restore, and only then start the bot. Paste this as one block: the `&&`s
    stop it at the first failure, so the bot doesn't start on an empty database.
