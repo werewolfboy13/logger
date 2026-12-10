@@ -26,7 +26,9 @@ const COLOR = 0x03d3fc
 // change stand in for this one when this one's entry is late: A turns NSFW on, C off, B on again, and
 // A's entry still fits B's change.
 const MAX_AGE_MS = 3000
-// When the first look finds no entry, the bot looks once more after this long.
+// When the first look finds no entry, the bot looks once more after this long. Shutdown cuts the
+// wait short (see modules/delayedWork) and waits for the handler to finish
+// (with no entry by then, nothing is logged).
 const RETRY_MS = 3000
 
 // The settings compared, in the order shown: [property, field name, audit-log change key, how a value
@@ -352,7 +354,8 @@ module.exports = {
   createHandler,
   RETRY_MS,
   handle: (...args) => {
-    handler ??= createHandler({ client: global.bot, send: require('../modules/webhooksender'), logger: global.logger })
-    return handler(...args)
+    const delayed = require('../modules/delayedWork').botDelayedWork()
+    handler ??= createHandler({ client: global.bot, send: require('../modules/webhooksender'), wait: delayed.wait, logger: global.logger })
+    return delayed.track(handler(...args))
   }
 }

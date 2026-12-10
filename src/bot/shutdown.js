@@ -59,10 +59,11 @@ const delay = ms => new Promise(resolve => { const t = setTimeout(resolve, ms); 
 
 // The bot's shutdown steps, in order.
 //
-// finishDelayed cuts short the waits of event handlers that wait on purpose (a ban's second audit-log
-// look, a deleted invite kept a moment) and waits for those handlers, within delayedMs. It runs while
-// still connected, so the ban's second look can still read the audit log, and before the waiting logs
-// are sent, so the ban's log is among them.
+// finishDelayed cuts short the waits of event handlers that wait on purpose (the second audit-log look
+// of a ban, a role, channel or server change; an emoji change's wait before its look; a deleted invite
+// kept a moment; see modules/delayedWork) and waits for those handlers, within delayedMs. It runs while
+// still connected, so their audit-log looks still work, and before the waiting logs are sent, so their
+// logs are among them.
 //
 // Discord goes next, so no message arrives after the buffer is saved. Disconnecting waits for Discord to answer the close, which on a silent connection can take
 // longer than the whole shutdown, so it gets disconnectMs before the save goes ahead anyway.

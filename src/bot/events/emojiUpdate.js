@@ -30,7 +30,8 @@ module.exports = {
   settingsName: 'guildEmojisUpdate',
   createHandler,
   handle: (...args) => {
-    handler ??= createHandler({ send: require('../modules/webhooksender'), logger: global.logger })
-    return handler(...args)
+    const delayed = require('../modules/delayedWork').botDelayedWork()
+    handler ??= createHandler({ send: require('../modules/webhooksender'), wait: delayed.wait, logger: global.logger })
+    return delayed.track(handler(...args))
   }
 }

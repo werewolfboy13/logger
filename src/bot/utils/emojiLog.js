@@ -6,7 +6,8 @@ const { getAuthorField, idField } = require('./embeds')
 // guildEmojisUpdate and upstream's embed.
 
 // Upstream waited this long before reading the audit log, which Discord may write a moment after the
-// event, then took an entry for the emoji at most this old.
+// event, then took an entry for the emoji at most this old. The event files pass the bot's delayed-work
+// wait, so shutdown cuts the wait short (see modules/delayedWork) and waits for the handler to finish.
 const AUDIT_DELAY_MS = 1000
 const MAX_AGE_MS = 3000
 

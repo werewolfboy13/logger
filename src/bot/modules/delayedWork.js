@@ -1,7 +1,15 @@
-// Event handlers that wait on purpose: a ban looks for its audit entry a second time a few seconds
-// later, and a deleted invite stays cached a moment for a join that may still arrive. Shutdown cuts
-// those waits short and waits for the handlers to finish, so the ban is still logged and the invite
-// still removed before Discord is disconnected and Redis closes.
+// Event handlers that wait on purpose:
+// - a ban, a role or channel created, deleted or updated, and a server update look for their audit
+//   entry a second time a few seconds later when the first look finds none (guildBanAdd,
+//   guildRoleCreate, guildRoleDelete, guildRoleUpdate, channelCreate, channelDelete, channelUpdate,
+//   guildUpdate);
+// - an emoji added, removed or changed waits a moment before its one look (emojiCreate, emojiDelete,
+//   emojiUpdate, through utils/emojiLog);
+// - a deleted invite stays cached a moment for a join that may still arrive (inviteDelete).
+// Each passes wait() into its handler and tracks the handler's run. Shutdown cuts those waits short
+// and waits for the handlers to finish, so their last audit-log look and their log still happen, and
+// the invite is still removed, before Discord is disconnected and Redis closes. (A handler that logs
+// only with an entry still logs nothing when Discord has not written it by then.)
 //
 // track(promise): a handler's run, awaited by finish().
 // wait(ms):       resolves after ms, or at once when finish() is called (or has been).

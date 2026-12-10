@@ -6,7 +6,8 @@ const { truncate } = require('../utils/messageText')
 
 // How old (from the event) a role-delete entry may be to count as this one, as upstream (3 s).
 const MAX_AGE_MS = 3000
-// When the first look finds no entry, the bot looks once more after this long.
+// When the first look finds no entry, the bot looks once more after this long. Shutdown cuts the
+// wait short (see modules/delayedWork) and waits for the change to be logged.
 const RETRY_MS = 3000
 
 // A role was deleted, with who deleted it and why from the audit log.
@@ -52,7 +53,8 @@ module.exports = {
   createHandler,
   RETRY_MS,
   handle: (...args) => {
-    handler ??= createHandler({ send: require('../modules/webhooksender'), logger: global.logger })
-    return handler(...args)
+    const delayed = require('../modules/delayedWork').botDelayedWork()
+    handler ??= createHandler({ send: require('../modules/webhooksender'), wait: delayed.wait, logger: global.logger })
+    return delayed.track(handler(...args))
   }
 }

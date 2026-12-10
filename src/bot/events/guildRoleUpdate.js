@@ -9,7 +9,8 @@ const { truncate } = require('../utils/messageText')
 // How old (from the event) a role-update entry may be to count as this one, as upstream (3 s).
 const MAX_AGE_MS = 3000
 // When the first look finds no entry, the bot looks once more after this long. Upstream always waited
-// 1 s before its one look.
+// 1 s before its one look. Shutdown cuts the wait short (see modules/delayedWork) and waits for
+// the change to be logged.
 const RETRY_MS = 3000
 
 // What is compared, in the order the fields are shown: [property, field name, audit-log change keys,
@@ -184,7 +185,8 @@ module.exports = {
   createHandler,
   RETRY_MS,
   handle: (...args) => {
-    handler ??= createHandler({ send: require('../modules/webhooksender'), logger: global.logger })
-    return handler(...args)
+    const delayed = require('../modules/delayedWork').botDelayedWork()
+    handler ??= createHandler({ send: require('../modules/webhooksender'), wait: delayed.wait, logger: global.logger })
+    return delayed.track(handler(...args))
   }
 }

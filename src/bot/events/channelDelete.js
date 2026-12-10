@@ -17,7 +17,9 @@ const UNKNOWN_AUTHOR = { name: 'Unknown User', icon_url: 'https://logger.bot/sta
 
 // How old (from the event) a channel-delete entry may be to count as this one, as upstream (3 s).
 const MAX_AGE_MS = 3000
-// When the first look finds no entry, the bot looks once more after this long.
+// When the first look finds no entry, the bot looks once more after this long. Shutdown cuts the
+// wait short (see modules/delayedWork) and waits for the handler to finish
+// (with no entry by then, nothing is logged).
 const RETRY_MS = 3000
 
 // A server channel was deleted, with who deleted it from the audit log (or an unknown user), and its
@@ -68,7 +70,8 @@ module.exports = {
   createHandler,
   RETRY_MS,
   handle: (...args) => {
-    handler ??= createHandler({ client: global.bot, send: require('../modules/webhooksender'), logger: global.logger })
-    return handler(...args)
+    const delayed = require('../modules/delayedWork').botDelayedWork()
+    handler ??= createHandler({ client: global.bot, send: require('../modules/webhooksender'), wait: delayed.wait, logger: global.logger })
+    return delayed.track(handler(...args))
   }
 }

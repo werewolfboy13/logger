@@ -6,7 +6,8 @@ const { truncate } = require('../utils/messageText')
 // How old (from the event) a role-create entry may be to count as this one, as upstream (3 s).
 const MAX_AGE_MS = 3000
 // When the first look finds no entry, the bot looks once more after this long: Discord sometimes
-// writes the entry a moment after the event.
+// writes the entry a moment after the event. Shutdown cuts the wait short (see modules/delayedWork) and
+// waits for the role to be logged.
 const RETRY_MS = 3000
 
 // A role was created, with who created it from the audit log. Without an entry it is logged with an
@@ -57,7 +58,8 @@ module.exports = {
   createHandler,
   RETRY_MS,
   handle: (...args) => {
-    handler ??= createHandler({ send: require('../modules/webhooksender'), logger: global.logger })
-    return handler(...args)
+    const delayed = require('../modules/delayedWork').botDelayedWork()
+    handler ??= createHandler({ send: require('../modules/webhooksender'), wait: delayed.wait, logger: global.logger })
+    return delayed.track(handler(...args))
   }
 }

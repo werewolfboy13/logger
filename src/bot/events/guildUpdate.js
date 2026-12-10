@@ -20,7 +20,9 @@ const explicitContentLevels = {
 
 // How old (from the event) a server-update entry may be to count as this one, as upstream (3 s).
 const MAX_AGE_MS = 3000
-// When the first look finds no entry, the bot looks once more after this long.
+// When the first look finds no entry, the bot looks once more after this long. Shutdown cuts the
+// wait short (see modules/delayedWork) and waits for the handler to finish
+// (with no entry by then, nothing is logged).
 const RETRY_MS = 3000
 
 const nowWas = (now, was, unit = '') => `► Now: **${now}**${unit}\n► Was: **${was}**${unit}`
@@ -283,7 +285,8 @@ module.exports = {
   createHandler,
   RETRY_MS,
   handle: (...args) => {
-    handler ??= createHandler({ send: require('../modules/webhooksender'), logger: global.logger })
-    return handler(...args)
+    const delayed = require('../modules/delayedWork').botDelayedWork()
+    handler ??= createHandler({ send: require('../modules/webhooksender'), wait: delayed.wait, logger: global.logger })
+    return delayed.track(handler(...args))
   }
 }
