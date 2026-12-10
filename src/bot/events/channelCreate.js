@@ -1,61 +1,72 @@
-const send = require('../modules/webhooksender')
+const { Events, AuditLogEvent, ChannelType } = require('discord.js')
+const { findAuditEntry } = require('../utils/auditLog')
+const { getAuthorField, idField, fitFields, embedSize } = require('../utils/embeds')
+const { roleOverwriteFields } = require('../utils/changeLogs')
+const { truncate } = require('../utils/messageText')
+
 const CHANNEL_TYPE_MAP = {
-  0: 'Text channel',
-  2: 'Voice channel',
-  4: 'Category channel',
-  5: 'Announcement channel',
-  13: 'Stage channel',
-  15: 'Forum channel'
+  [ChannelType.GuildText]: 'Text channel',
+  [ChannelType.GuildVoice]: 'Voice channel',
+  [ChannelType.GuildCategory]: 'Category channel',
+  [ChannelType.GuildAnnouncement]: 'Announcement channel',
+  [ChannelType.GuildStageVoice]: 'Stage channel',
+  [ChannelType.GuildForum]: 'Forum channel',
+  [ChannelType.GuildMedia]: 'Media channel'
+}
+const UNKNOWN_AUTHOR = { name: 'Unknown User', icon_url: 'https://logger.bot/staticfiles/red-x.png' }
+
+// How old (from the event) a channel-create entry may be to count as this one, as upstream (3 s).
+const MAX_AGE_MS = 3000
+// When the first look finds no entry, the bot looks once more after this long.
+const RETRY_MS = 3000
+
+// A server channel was created, with who created it and its role overwrites. discord.js emits this only
+// for server channels (threads are threadCreate, which upstream did not log either).
+//
+// Like upstream, nothing is logged without the audit-log entry (upstream: "if (!log) return"), nor
+// when a bot created the channel and the server does not log bots.
+function createHandler ({ client, send, findEntry = findAuditEntry, wait = ms => new Promise(resolve => setTimeout(resolve, ms)), now = Date.now, logger }) {
+  return async channel => {
+    const { guild } = channel
+    if (!guild) return
+    const since = now()
+    // discord.js changes the cached channel in place on a later update (a rename during the lookup),
+    // so what is shown is read now, before any wait.
+    const { name, type } = channel
+    const overwriteFields = roleOverwriteFields(channel)
+    const look = () => findEntry(guild, { type: AuditLogEvent.ChannelCreate, targetId: channel.id, maxAgeMs: MAX_AGE_MS, since }, logger)
+    let entry = await look()
+    if (!entry) {
+      await wait(RETRY_MS)
+      entry = await look()
+    }
+    if (!entry) return
+    const user = entry.executor ?? null
+    if (user?.bot && !client.guildSettingsCache[guild.id]?.isLogBots()) return
+
+    const embed = {
+      author: user ? getAuthorField(guild.members.cache.get(user.id) ?? user) : UNKNOWN_AUTHOR,
+      description: `${CHANNEL_TYPE_MAP[type] ?? 'Unsupported channel type'} created <#${channel.id}>`,
+      fields: [
+        { name: 'Name', value: truncate(name, 1000) },
+        idField({ User: user?.id ?? entry.executorId ?? 'Unknown', Channel: channel.id })
+      ],
+      color: 3553599
+    }
+    embed.fields.push(...fitFields(overwriteFields, { used: embedSize(embed) + 100, slots: 23 }))
+    await send({ guildID: guild.id, eventName: 'channelCreate', embeds: [embed] })
+  }
 }
 
+let handler = null
 module.exports = {
-  name: 'channelCreate',
-  type: 'on',
-  handle: async newChannel => { // If it's a DM or group channel, ignore the creation
-    if (newChannel.type === 1 || newChannel.type === 3) return
-    const channelCreateEvent = {
-      guildID: newChannel.guild.id,
-      eventName: 'channelCreate',
-      embeds: [{
-        author: {
-          name: 'Unknown User',
-          icon_url: 'https://logger.bot/staticfiles/red-x.png'
-        },
-        description: `${CHANNEL_TYPE_MAP[newChannel.type] ? CHANNEL_TYPE_MAP[newChannel.type] : 'Unsupported channel type'} created <#${newChannel.id}>`,
-        fields: [{
-          name: 'Name',
-          value: newChannel.name
-        }, {
-          name: 'ID',
-          value: `\`\`\`ini\nUser = Unknown\nChannel = ${newChannel.id}\`\`\``
-        }],
-        color: 3553599
-      }]
-    }
-    if (newChannel.permissionOverwrites.size !== 0) {
-      newChannel.permissionOverwrites.forEach(overwrite => {
-        if (overwrite.type === 0) { // Should only be role anyways, but let's just be safe
-          const role = newChannel.guild.roles.find(r => r.id === overwrite.id)
-          if (!role || role.name === '@everyone') return
-          channelCreateEvent.embeds[0].fields.push({
-            name: role.name,
-            value: `Type: role\nPermissions: ${Object.keys(overwrite.json).filter(perm => overwrite.json[perm]).join(', ')}`
-          })
-        }
-      })
-    }
-    const logs = await newChannel.guild.getAuditLog({ actionType: 10, limit: 10 }).catch(() => {})
-    if (!logs) return
-    const log = logs.entries.find(e => e.targetID === newChannel.id && (new Date().getTime() - new Date((e.id / 4194304) + 1420070400000).getTime() < 3000))
-    if (!log) return
-    const user = log.user
-    if (user && user?.bot && !global.bot.guildSettingsCache[newChannel.guild.id].isLogBots()) return
-    if (user) {
-      const member = newChannel.guild.members.get(user.id)
-      channelCreateEvent.embeds[0].author.name = `${user.username}#${user.discriminator} ${member && member.nick ? `(${member.nick})` : ''}`
-      channelCreateEvent.embeds[0].author.icon_url = user.avatarURL
-      channelCreateEvent.embeds[0].fields[1].value = `\`\`\`ini\nUser = ${user.id}\nChannel = ${newChannel.id}\`\`\``
-    }
-    await send(channelCreateEvent)
+  on: Events.ChannelCreate,
+  guildId: channel => channel.guild?.id,
+  settingsName: 'channelCreate',
+  createHandler,
+  RETRY_MS,
+  handle: (...args) => {
+    handler ??= createHandler({ client: global.bot, send: require('../modules/webhooksender'), logger: global.logger })
+    return handler(...args)
   }
 }

@@ -1,80 +1,74 @@
-const send = require('../modules/webhooksender')
+const { Events, AuditLogEvent, ChannelType } = require('discord.js')
+const { findAuditEntry } = require('../utils/auditLog')
+const { getAuthorField, idField, fitFields, embedSize } = require('../utils/embeds')
+const { roleOverwriteFields } = require('../utils/changeLogs')
+const { truncate } = require('../utils/messageText')
+
 const CHANNEL_TYPE_MAP = {
-  0: 'Text channel',
-  2: 'Voice channel',
-  4: 'Category',
-  5: 'Announcement',
-  13: 'Stage Channel',
-  15: 'Forum channel'
+  [ChannelType.GuildText]: 'Text channel',
+  [ChannelType.GuildVoice]: 'Voice channel',
+  [ChannelType.GuildCategory]: 'Category',
+  [ChannelType.GuildAnnouncement]: 'Announcement',
+  [ChannelType.GuildStageVoice]: 'Stage Channel',
+  [ChannelType.GuildForum]: 'Forum channel',
+  [ChannelType.GuildMedia]: 'Media channel'
+}
+const UNKNOWN_AUTHOR = { name: 'Unknown User', icon_url: 'https://logger.bot/staticfiles/red-x.png' }
+
+// How old (from the event) a channel-delete entry may be to count as this one, as upstream (3 s).
+const MAX_AGE_MS = 3000
+// When the first look finds no entry, the bot looks once more after this long.
+const RETRY_MS = 3000
+
+// A server channel was deleted, with who deleted it from the audit log (or an unknown user), and its
+// role overwrites. Like upstream, nothing is logged when a bot deleted it and the server does not log
+// bots.
+//
+// Differences from upstream:
+// - Upstream sent nothing when the audit-log fetch failed; here that is logged like a missing entry
+//   (this handler does not tell them apart).
+// - Upstream added a "Last message" field from a Redis key named after the channel's last message ID,
+//   but nothing ever wrote such keys, so the field never showed. It is left out.
+function createHandler ({ client, send, findEntry = findAuditEntry, wait = ms => new Promise(resolve => setTimeout(resolve, ms)), now = Date.now, logger }) {
+  return async channel => {
+    const { guild } = channel
+    if (!guild) return
+    const since = now()
+    const look = () => findEntry(guild, { type: AuditLogEvent.ChannelDelete, targetId: channel.id, maxAgeMs: MAX_AGE_MS, since }, logger)
+    let entry = await look()
+    if (!entry) {
+      await wait(RETRY_MS)
+      entry = await look()
+    }
+    const user = entry?.executor ?? null
+    if (user?.bot && !client.guildSettingsCache[guild.id]?.isLogBots()) return
+
+    const embed = {
+      author: user ? getAuthorField(guild.members.cache.get(user.id) ?? user) : UNKNOWN_AUTHOR,
+      description: `${CHANNEL_TYPE_MAP[channel.type] ?? 'Unsupported channel type'} deleted (${truncate(channel.name, 200)})`,
+      fields: [
+        { name: 'Name', value: truncate(channel.name, 1000) },
+        { name: 'Creation date', value: `<t:${Math.round(channel.createdTimestamp / 1000)}:F>` },
+        // rawPosition: discord.js's position getter counts the channels still cached
+        { name: 'Position', value: String(channel.rawPosition ?? 'Unknown') },
+        idField({ User: user?.id ?? entry?.executorId ?? 'Unknown', Channel: channel.id })
+      ],
+      color: 3553599
+    }
+    embed.fields.push(...fitFields(roleOverwriteFields(channel), { used: embedSize(embed) + 100, slots: 21 }))
+    await send({ guildID: guild.id, eventName: 'channelDelete', embeds: [embed] })
+  }
 }
 
+let handler = null
 module.exports = {
-  name: 'channelDelete',
-  type: 'on',
-  handle: async channel => {
-    if (channel.type === 1 || channel.type === 3) return
-    const channelDeleteEvent = {
-      guildID: channel.guild.id,
-      eventName: 'channelDelete',
-      embeds: [{
-        author: {
-          name: 'Unknown User',
-          icon_url: 'https://logger.bot/staticfiles/red-x.png'
-        },
-        description: `${CHANNEL_TYPE_MAP[channel.type] ? CHANNEL_TYPE_MAP[channel.type] : 'Unsupported channel type'} deleted (${channel.name})`,
-        fields: [{
-          name: 'Name',
-          value: channel.name
-        }, {
-          name: 'Creation date',
-          value: `<t:${Math.round(((channel.id / 4194304) + 1420070400000) / 1000)}:F>`
-        },
-        {
-          name: 'Position',
-          value: channel.position
-        }, {
-          name: 'ID',
-          value: `\`\`\`ini\nUser = Unknown\nChannel = ${channel.id}\`\`\``
-        }],
-        color: 3553599
-      }]
-    }
-    let lastCachedMessage = await global.redis.get(channel.lastMessageID)
-    if (lastCachedMessage) {
-      lastCachedMessage = JSON.parse(lastCachedMessage)
-      const user = global.bot.users.get(lastCachedMessage.userID)
-      channelDeleteEvent.embeds[0].fields.push({
-        name: 'Last message',
-        value: `Author: **${user.username}#${user.discriminator}**\n${lastCachedMessage.content}`
-      })
-    }
-    if (channel.permissionOverwrites.size !== 0) {
-      channel.permissionOverwrites.forEach(overwrite => {
-        if (overwrite.type === 0) { // Should only be role anyways, but let's just be safe
-          const role = channel.guild.roles.find(r => r.id === overwrite.id)
-          if (!role || role.name === '@everyone') return
-          channelDeleteEvent.embeds[0].fields.push({
-            name: role.name,
-            value: `Type: role\nPermissions: ${Object.keys(overwrite.json).filter(perm => overwrite.json[perm]).join(', ')}`
-          })
-        }
-      })
-    }
-    const logs = await channel.guild.getAuditLog({ limit: 5, actionType: 12 }).catch(() => {})
-    if (!logs) return
-    const log = logs.entries.find(e => e.targetID === channel.id && Date.now() - ((e.id / 4194304) + 1420070400000) < 3000)
-    if (log) { // if the audit log is less than 3 seconds off
-      const user = log.user
-      if (user && user?.bot && !global.bot.guildSettingsCache[channel.guild.id].isLogBots()) return
-      if (user) {
-        const member = channel.guild.members.get(user.id)
-        channelDeleteEvent.embeds[0].author.name = `${user.username}#${user.discriminator} ${member && member.nick ? `(${member.nick})` : ''}`
-        channelDeleteEvent.embeds[0].author.icon_url = user.avatarURL
-        channelDeleteEvent.embeds[0].fields[3].value = `\`\`\`ini\nUser = ${user.id}\nChannel = ${channel.id}\`\`\``
-      }
-      await send(channelDeleteEvent)
-    } else {
-      await send(channelDeleteEvent)
-    }
+  on: Events.ChannelDelete,
+  guildId: channel => channel.guild?.id,
+  settingsName: 'channelDelete',
+  createHandler,
+  RETRY_MS,
+  handle: (...args) => {
+    handler ??= createHandler({ client: global.bot, send: require('../modules/webhooksender'), logger: global.logger })
+    return handler(...args)
   }
 }

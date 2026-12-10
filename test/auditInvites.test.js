@@ -1,6 +1,6 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const { Collection, AuditLogEvent, PermissionFlagsBits } = require('discord.js')
+const { Collection, AuditLogEvent, PermissionFlagsBits, HTTPError } = require('discord.js')
 const { fakeLogger } = require('./helpers')
 const { findAuditEntry, changeOf } = require('../src/bot/utils/auditLog')
 const { createInviteCache, findUsedInvite, parseUses, RECENT_DELETE_MS } = require('../src/bot/modules/invitecache')
@@ -54,6 +54,30 @@ test('findAuditEntry: a failed fetch gives null and a warning; no permission giv
   assert.equal(await findAuditEntry(blind, { type: AuditLogEvent.MemberBanAdd, targetId: 'u1', maxAgeMs: 5000, since: 1000 }, logger), null)
   assert.equal(blind.calls.length, 0)
   assert.equal(logger.calls.warn.length, 1)
+})
+
+test('findAuditEntry: onFail is called when the log is not read (a failed fetch, no permission), not when nothing fits', async () => {
+  const calls = []
+  const onFail = () => calls.push('fail')
+  // As discord.js raises them: a 5xx is an HTTPError with a status and no code; a page it cannot build is
+  // a plain TypeError.
+  for (const fail of [
+    new HTTPError(500, 'Internal Server Error', 'GET', 'https://discord.com/api/v10/guilds/g1/audit-logs', {}),
+    new TypeError("Cannot read properties of undefined (reading 'reduce')")
+  ]) {
+    calls.length = 0
+    const failing = guildWith([], { fail })
+    assert.equal(fail.code, undefined)
+    assert.equal(await findAuditEntry(failing, { type: 22, targetId: 'u1', maxAgeMs: 1, since: 0, onFail }, fakeLogger()), null)
+    assert.deepEqual(calls, ['fail'], fail.constructor.name)
+  }
+  const blind = guildWith([entry('a')], { canView: false })
+  assert.equal(await findAuditEntry(blind, { type: AuditLogEvent.MemberBanAdd, targetId: 'u1', maxAgeMs: 5000, since: 1000, onFail }), null)
+  assert.deepEqual(calls, ['fail', 'fail'])
+  const guild = guildWith([entry('a')])
+  assert.equal(await findAuditEntry(guild, { type: AuditLogEvent.MemberBanAdd, targetId: 'u9', maxAgeMs: 5000, since: 1000, onFail }), null)
+  assert.equal((await findAuditEntry(guild, { type: AuditLogEvent.MemberBanAdd, targetId: 'u1', maxAgeMs: 5000, since: 1000, onFail })).id, 'a')
+  assert.deepEqual(calls, ['fail', 'fail'])
 })
 
 test('changeOf finds a change by key', () => {

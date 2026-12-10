@@ -25,5 +25,30 @@ module.exports = {
   timeAndAgo (ms) {
     const s = Math.round(ms / 1000)
     return `<t:${s}:F> (<t:${s}:R>)`
+  },
+  // The fields that fit one embed, for logs with a field per role or overwrite: Discord refuses the
+  // whole log past 25 fields or 6,000 characters. used: the characters the rest of the embed takes;
+  // slots: how many fields may be used (leave room for fields added after). What does not fit is
+  // replaced by one field saying how many were left out.
+  fitFields (fields, { used = 0, slots = 25 } = {}) {
+    const NOTE = 60 // room kept for the note
+    const kept = []
+    let total = used
+    for (const [i, field] of fields.entries()) {
+      const size = field.name.length + String(field.value).length
+      const last = i === fields.length - 1
+      if (kept.length >= (last ? slots : slots - 1) || total + size > 5900 - (last ? 0 : NOTE)) {
+        kept.push({ name: 'Not shown', value: `${fields.length - i} more did not fit in this log` })
+        return kept
+      }
+      kept.push(field)
+      total += size
+    }
+    return kept
+  },
+  // The characters an embed's text takes, toward Discord's 6,000.
+  embedSize (embed) {
+    return (embed.title?.length ?? 0) + (embed.description?.length ?? 0) + (embed.author?.name?.length ?? 0) +
+      (embed.footer?.text?.length ?? 0) + (embed.fields ?? []).reduce((n, f) => n + f.name.length + String(f.value).length, 0)
   }
 }
