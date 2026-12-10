@@ -36,7 +36,7 @@ through `<`, and Windows PowerShell 5.1's `>` corrupts them.
    folder is your current setup, keep using it, and never download `env.example` into it again: that
    would replace your `.env` and its keys. If it is an old install from upstream (it has a
    `docker-compose.yml` and a `pgdata` folder), follow "Moving from upstream's `docker-compose.yml`"
-   below instead. Otherwise move it aside (`mv ~/logger ~/logger-old`, using a name that doesn't
+   below instead. Otherwise move it aside (`mv ~/logger ~/logger-aside`, using a name that doesn't
    exist yet) and paste the block again.
 
 2. Create the bot in the [Discord developer portal](https://discord.com/developers/applications):
@@ -234,9 +234,11 @@ Run the backup in the logger folder, kept in your home folder on the main disk. 
 hard links, which USB drives formatted exFAT or FAT32 and some network shares don't support: there
 it stops with an `ln` error and `Backup failed, nothing kept`. Those drives also can't keep `.env`
 and the backups readable only by you. If your logger folder is on one, make a new one in your home
-folder (step 1 of the quick start, or the clone block in Building from source), copy `.env` and any
-`.dump` files across from the old folder, run `chmod 600` on each of them, and then delete the old
-folder from the drive. `compose.yaml` names the project, so the new folder uses the same database.
+folder (step 1 of the quick start, or the clone block in Building from source), copy `.env` (it is
+hidden, so copy it by name) and any `.dump` files across from the old folder, run `chmod 600` on
+each of them, and start the bot from the new folder as you normally do. Delete the old folder from
+the drive only once the bot is healthy there, then empty the Trash: its `.env` holds your secrets.
+`compose.yaml` names the project, so the new folder uses the same database.
 
 Copy backups to a drive only as an extra copy: anyone who has the drive can read them.
 
