@@ -14,7 +14,7 @@ const RETRY_MS = 3000
 // Without an entry it is still logged. Upstream then named the perpetrator "Deletion upon member
 // leaving" (Discord deletes a bot's own role, with no entry, when the bot leaves); this says so only for
 // a bot's role and "Unknown" otherwise. Upstream sent nothing when the audit-log fetch failed; here a
-// failed fetch is logged like a missing entry (findAuditEntry does not tell them apart).
+// failed fetch is logged like a missing entry (this handler does not tell them apart).
 function createHandler ({ send, findEntry = findAuditEntry, wait = ms => new Promise(resolve => setTimeout(resolve, ms)), now = Date.now, logger }) {
   return async role => {
     const { guild } = role

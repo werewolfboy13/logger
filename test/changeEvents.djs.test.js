@@ -1687,3 +1687,143 @@ test('credit: of stale-copy fallbacks of two types, the closest is credited when
   assert.deepEqual(types, [AuditLogEvent.ChannelOverwriteUpdate, AuditLogEvent.ChannelOverwriteDelete, AuditLogEvent.ChannelOverwriteUpdate, AuditLogEvent.ChannelOverwriteDelete])
   assert.match(idOf(send.sent[0]), /User = 401/)
 })
+
+// review round 10
+
+// A fake GET /audit-logs like fakeAudit, that throws (a Discord error) on the fetches fails(clock, type)
+// picks.
+function failingAudit (guild, visibleAt, clocks, fails) {
+  guild.fetchAuditLogs = async ({ type, limit = 50 } = {}) => {
+    const clock = clocks.shift()
+    if (fails(clock, type)) throw Object.assign(new Error('Internal Server Error'), { code: 500 })
+    return pageOf(guild, visibleAt(clock).filter(e => type === undefined || e.action_type === type).slice(0, limit))
+  }
+}
+// The second look fails in one of two ways: Discord fails the fetch, or the bot loses View Audit Log
+// during the wait (so the fetch is not made).
+const secondLookFails = {
+  throw: (guild, visibleAt) => { failingAudit(guild, visibleAt, [T0 + 10, T0 + 3010], clock => clock > T0 + 2000); return {} },
+  perm: (guild, visibleAt, client) => {
+    fakeAudit(guild, visibleAt, [T0 + 10, T0 + 3010])
+    return { wait: async () => { client.actions.GuildRoleUpdate.handle({ guild_id: '100', role: rawRole('100', '@everyone', { position: 0, permissions: '0' }) }) } }
+  }
+}
+// A (401) removes the Mods overwrite (the bot's copy is exact) and A's entry is late. B (402) re-created
+// it with one more allow bit and removed it 105 ms later: B's entry fits only as a stale-copy fallback
+// and is in the page on the first look. When the second look fails, the bot cannot see whether A's entry
+// came, so B's is not taken: Unknown. With the second look working, A is credited.
+for (const fail of Object.keys(secondLookFails)) {
+  test(`credit: a stale-copy fallback seen on the first look is not taken when the second look fails (${fail})`, async () => {
+    const a = removalOf(T0 - 100, '401', String(P.ViewChannel | P.SendMessages))
+    const b = removalOf(T0 + 5, '402', String(P.ViewChannel | P.SendMessages | P.EmbedLinks))
+    const visible = clock => clock >= T0 + 2000 ? [b, a] : [b]
+    for (const failing of [false, true]) {
+      const { client, guild } = setup()
+      const { old, updated } = client.actions.ChannelUpdate.handle(rawChannel({ permission_overwrites: [] }))
+      const extra = failing ? secondLookFails[fail](guild, visible, client) : (fakeAudit(guild, visible, [T0 + 10, T0 + 3010]), {})
+      const send = recorder()
+      const logger = fakeLogger()
+      await load('channelUpdate').createHandler({ client: clientFor(client), ...deps(send, { now: () => T0, logger, ...extra }) })(old, updated)
+      assert.match(idOf(send.sent[0]), failing ? /Unknown/ : /User = 401/)
+      assert.equal(logger.calls.warn.length, failing && fail === 'throw' ? 1 : 0)
+    }
+  })
+}
+// The same where the fallback is the author's own (the bot's copy is stale): it is given up on purpose,
+// as the bot cannot tell it from the case above. A removal and a change, each A's stale-copy entry in
+// the page on both looks; when the second look fails, Unknown.
+for (const fail of Object.keys(secondLookFails)) {
+  test(`credit: the author's own stale-copy entry seen on the first look is not taken when the second look fails (${fail})`, async () => {
+    for (const [kind, now, a] of [
+      ['removal', [], removalOf(T0 - 100, '401', migrated)],
+      ['change', [{ id: '500', type: 0, allow: migrated, deny: String(P.AddReactions) }], overwriteChange(T0 - 100, '401', [migratedAllow, denied])]
+    ]) {
+      const { client, guild } = setup([rawChannel({ permission_overwrites: [{ id: '500', type: 0, allow: stale, deny: '0' }] })])
+      const { old, updated } = client.actions.ChannelUpdate.handle(rawChannel({ permission_overwrites: now }))
+      const extra = secondLookFails[fail](guild, () => [a], client)
+      const send = recorder()
+      await load('channelUpdate').createHandler({ client: clientFor(client), ...deps(send, { now: () => T0, ...extra }) })(old, updated)
+      assert.match(idOf(send.sent[0]), /Unknown/, kind)
+    }
+  })
+}
+// A failure of any one type on the second look counts, the type looked up first or last; a failure on
+// the first look does not, when the second reads every type. Two types are looked up (overwrite changes,
+// then removals) and A's (401) stale-copy change entry is in the page on both looks.
+for (const [label, fails, credit] of [
+  ['the changes fetch on the second look fails', (clock, type) => clock > T0 + 2000 && type === AuditLogEvent.ChannelOverwriteUpdate, /Unknown/],
+  ['the removals fetch on the second look fails', (clock, type) => clock > T0 + 2000 && type === AuditLogEvent.ChannelOverwriteDelete, /Unknown/],
+  ['both fetches on the first look fail', clock => clock < T0 + 2000, /User = 401/],
+  ['no fetch fails', () => false, /User = 401/]
+]) {
+  test(`credit: a stale-copy fallback of two types looked up, when ${label}`, async () => {
+    const { client, guild, old, updated } = twoStale()
+    const a = overwriteChange(T0 - 100, '401', [migratedAllow, denied])
+    failingAudit(guild, () => [a], [T0 + 10, T0 + 10, T0 + 3010, T0 + 3010], fails)
+    const send = recorder()
+    await load('channelUpdate').createHandler({ client: clientFor(client), ...deps(send, { now: () => T0 }) })(old, updated)
+    assert.match(idOf(send.sent[0]), credit)
+  })
+}
+// The removal twin of the round 9 burst test: A's (401) stale-copy removal is in the page on the first
+// look, and a bot's (900) 50 removals of the @everyone overwrite on other channels push it off by the
+// second. A is still credited.
+const sweep = (n, from) => Array.from({ length: n }, (_, i) => ({ ...entryOf(T0 + from + 20 * i, '900', AuditLogEvent.ChannelOverwriteDelete, String(7000 + i), [{ key: 'id', old_value: '100' }, { key: 'type', old_value: 0 }, { key: 'allow', old_value: '0' }, { key: 'deny', old_value: String(P.SendMessages) }]), options: { id: '100', type: '0', role_name: '@everyone' } })).reverse()
+test('credit: a stale-copy removal whose entry is on the first look is credited, though a burst pushes it off the page by the second', async () => {
+  const { client, guild } = setup([rawChannel({ permission_overwrites: [{ id: '500', type: 0, allow: stale, deny: '0' }] })])
+  const { old, updated } = client.actions.ChannelUpdate.handle(rawChannel({ permission_overwrites: [] }))
+  const a = removalOf(T0 - 100, '401', migrated)
+  const visible = clock => clock >= T0 + 2000 ? [...sweep(50, 200), a] : [a]
+  assert.ok(!visible(T0 + 3010).slice(0, 50).includes(a), 'A\'s entry is off the second look\'s page')
+  const calls = countedAudit(guild, visible, [T0 + 10, T0 + 3010])
+  const send = recorder()
+  await load('channelUpdate').createHandler({ client: clientFor(client), ...deps(send, { now: () => T0 }) })(old, updated)
+  assert.match(idOf(send.sent[0]), /User = 401/)
+  assert.equal(calls.length, 2)
+})
+// The distance is from when the handler started, though the clock moves through the wait (it reads 3 s
+// later on the second look): A's (401) stale-copy change is on the first look; C (403) reverts it and B
+// (402) redoes it identically during the wait. From `since` A is closer; from the clock on the second
+// look B would be.
+test('credit: the closest stale-copy entry is measured from when the handler started, with a clock that moves through the wait', async () => {
+  const { client, guild, old, updated } = staleOverwrite()
+  const a = overwriteChange(T0 - 100, '401', [migratedAllow, denied])
+  const c = overwriteChange(T0 + 500, '403', [migratedAllow, undenied])
+  const b = overwriteChange(T0 + 1000, '402', [migratedAllow, denied])
+  fakeAudit(guild, clock => clock >= T0 + 2000 ? [b, c, a] : [a], [T0 + 10, T0 + 3010])
+  let later = false
+  const send = recorder()
+  await load('channelUpdate').createHandler({ client: clientFor(client), ...deps(send, { now: () => later ? T0 + 3000 : T0, wait: async () => { later = true } }) })(old, updated)
+  assert.equal(later, true)
+  assert.match(idOf(send.sent[0]), /User = 401/)
+})
+// A failure does not hide an entry that fits in full: in one save A (401) renames the channel and grants
+// Attach Files on the Mods overwrite. The fetch of one type fails, and A's entry of the other type, which
+// fits in full, is credited, whether it is in the page on the first look (then without a second look)
+// or comes on the second (the failing fetch failing on that look).
+const renameAndGrant = () => {
+  const { client, guild } = setup()
+  const { old, updated } = client.actions.ChannelUpdate.handle(rawChannel({ name: 'x', permission_overwrites: [{ id: '500', type: 0, allow: String(P.ViewChannel | P.SendMessages | P.AttachFiles), deny: '0' }] }))
+  return { client, guild, old, updated }
+}
+const renamed = () => entryOf(T0 - 100, '401', AuditLogEvent.ChannelUpdate, '600', [{ key: 'name', old_value: 'general', new_value: 'x' }])
+const granted = () => overwriteChange(T0 - 100, '401', [{ key: 'allow', old_value: String(P.ViewChannel | P.SendMessages), new_value: String(P.ViewChannel | P.SendMessages | P.AttachFiles) }])
+for (const [kind, entry, failing] of [
+  ['a rename, while the overwrite changes fail', renamed, AuditLogEvent.ChannelOverwriteUpdate],
+  ['an overwrite change, while the channel changes fail', granted, AuditLogEvent.ChannelUpdate]
+]) {
+  for (const [when, visible, fails, unused] of [
+    ['on the first look', a => () => [a], (clock, type) => type === failing, 2],
+    ['on the second look', a => clock => clock >= T0 + 2000 ? [a] : [], (clock, type) => clock > T0 + 2000 && type === failing, 0]
+  ]) {
+    test(`credit: ${kind}, is credited to its entry that fits in full, ${when}`, async () => {
+      const { client, guild, old, updated } = renameAndGrant()
+      const clocks = [T0 + 10, T0 + 10, T0 + 3010, T0 + 3010]
+      failingAudit(guild, visible(entry()), clocks, fails)
+      const send = recorder()
+      await load('channelUpdate').createHandler({ client: clientFor(client), ...deps(send, { now: () => T0 }) })(old, updated)
+      assert.match(idOf(send.sent[0]), /User = 401/)
+      assert.equal(clocks.length, unused, 'fetches left unmade')
+    })
+  }
+}

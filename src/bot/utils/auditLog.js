@@ -12,18 +12,24 @@ const { AuditLogEvent, PermissionFlagsBits } = require('discord.js')
 //   limit     how many recent entries to fetch (default 25, so a burst of bans or role changes does
 //             not push this one out; it is one request either way)
 //   matches   optional (entry) => boolean, a further filter
+//   onFail    optional () => void, called when the log was not read: the bot may not read it, or
+//             Discord failed. It is not called when the log was read and no entry fits.
 //
 // Resolves to the entry, or null when there is none, or when the bot may not read the audit log or
-// Discord fails. Each event decides what to log without one.
-async function findAuditEntry (guild, { type, targetId, maxAgeMs, since = Date.now(), limit = 25, matches = () => true }, logger) {
+// Discord fails (onFail tells these apart). Each event decides what to log without one.
+async function findAuditEntry (guild, { type, targetId, maxAgeMs, since = Date.now(), limit = 25, matches = () => true, onFail = () => {} }, logger) {
   // Without the permission there is nothing to read; no warning, as this is a server's choice.
   const me = guild.members?.me
-  if (me && !me.permissions.has(PermissionFlagsBits.ViewAuditLog)) return null
+  if (me && !me.permissions.has(PermissionFlagsBits.ViewAuditLog)) {
+    onFail()
+    return null
+  }
   let logs
   try {
     logs = await guild.fetchAuditLogs({ type, limit })
   } catch (e) {
     logger?.warn(`Fetching the audit log of ${guild.id} failed: ${e?.code ?? ''} ${e?.message ?? e}`)
+    onFail()
     return null
   }
   for (const entry of logs.entries.values()) {

@@ -56,6 +56,21 @@ test('findAuditEntry: a failed fetch gives null and a warning; no permission giv
   assert.equal(logger.calls.warn.length, 1)
 })
 
+test('findAuditEntry: onFail is called when the log is not read (a failed fetch, no permission), not when nothing fits', async () => {
+  const calls = []
+  const onFail = () => calls.push('fail')
+  const failing = guildWith([], { fail: Object.assign(new Error('Server Error'), { code: 500 }) })
+  assert.equal(await findAuditEntry(failing, { type: 22, targetId: 'u1', maxAgeMs: 1, since: 0, onFail }, fakeLogger()), null)
+  assert.deepEqual(calls, ['fail'])
+  const blind = guildWith([entry('a')], { canView: false })
+  assert.equal(await findAuditEntry(blind, { type: AuditLogEvent.MemberBanAdd, targetId: 'u1', maxAgeMs: 5000, since: 1000, onFail }), null)
+  assert.deepEqual(calls, ['fail', 'fail'])
+  const guild = guildWith([entry('a')])
+  assert.equal(await findAuditEntry(guild, { type: AuditLogEvent.MemberBanAdd, targetId: 'u9', maxAgeMs: 5000, since: 1000, onFail }), null)
+  assert.equal((await findAuditEntry(guild, { type: AuditLogEvent.MemberBanAdd, targetId: 'u1', maxAgeMs: 5000, since: 1000, onFail })).id, 'a')
+  assert.deepEqual(calls, ['fail', 'fail'])
+})
+
 test('changeOf finds a change by key', () => {
   const e = { changes: [{ key: '$add', new: [{ id: 'r1' }] }] }
   assert.deepEqual(changeOf(e, '$add').new, [{ id: 'r1' }])

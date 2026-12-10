@@ -26,7 +26,7 @@ const RETRY_MS = 3000
 //
 // Differences from upstream:
 // - Upstream sent nothing when the audit-log fetch failed; here that is logged like a missing entry
-//   (findAuditEntry does not tell them apart).
+//   (this handler does not tell them apart).
 // - Upstream added a "Last message" field from a Redis key named after the channel's last message ID,
 //   but nothing ever wrote such keys, so the field never showed. It is left out.
 function createHandler ({ client, send, findEntry = findAuditEntry, wait = ms => new Promise(resolve => setTimeout(resolve, ms)), now = Date.now, logger }) {
