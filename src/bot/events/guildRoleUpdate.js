@@ -19,8 +19,9 @@ const primaryColor = v => v !== null && typeof v === 'object' ? v.primary_color 
 // What is compared, in the order the fields are shown: [property, field name, audit-log change keys,
 // how a value is shown]. A key is a name, or [name, (value) => the setting's value] when the audit-log
 // value is shaped otherwise. Changes with no audit-log key (managed, and the emoji, which Discord's
-// audit log has no key for) match any entry for the role that does not set another changed setting to
-// a different value, nor change a setting that did not change. Like upstream, the role's flags are not
+// audit log has no key for in discord-api-types) match any entry for the role that does not change a
+// setting that did not change, but only when nothing with a key changed (no other setting, nor the
+// permissions): an entry for such an event has that key. Like upstream, the role's flags are not
 // compared, nor the second and third colours of a gradient role (only the main colour).
 const PROPS = [
   ['name', 'Name', ['name'], v => markdownEscape(v ?? '', ['angle brackets'])],
@@ -31,6 +32,8 @@ const PROPS = [
   ['unicodeEmoji', 'Unicode Emoji', [], v => v ?? 'None'],
   ['managed', 'Managed', [], String]
 ]
+// A setting's value when Discord sends a change of it with no new value (reset to its default).
+const MISSING = { hoist: false, mentionable: false }
 
 // A role changed: its name, colour, display settings or permissions, with who changed it from the
 // audit log (or an unknown perpetrator). Like upstream, a change only of the role's position (dragging
@@ -61,13 +64,13 @@ function createHandler ({ send, findEntry = findAuditEntry, wait = ms => new Pro
     // The entry for this change: it changes a setting that changed here, to the value it has now (see
     // changesFit). So in a burst of edits to the same role (dragging the colour picker, or two people
     // renaming it moments apart) each log is credited to the entry with its own value; one Discord sent
-    // without a new value (a cleared icon) is read as clearing it.
+    // without a new value (a cleared icon, hoist turned off, no permissions) is read as clearing it.
     const fits = new Map()
     for (const [prop, , ks, show] of changed) {
-      for (const [k, read] of ks.map(keyOf)) fits.set(k, v => show(read(v)) === show(state[prop]))
+      for (const [k, read] of ks.map(keyOf)) fits.set(k, v => show(read(prop in MISSING ? v ?? MISSING[prop] : v)) === show(state[prop]))
     }
-    if (state.permissions !== was.permissions) fits.set('permissions', v => String(v) === String(state.permissions))
-    const anyEntry = changed.some(([, , k]) => !k.length)
+    if (state.permissions !== was.permissions) fits.set('permissions', v => String(v ?? '0') === String(state.permissions))
+    const anyEntry = changed.every(([, , k]) => !k.length) && state.permissions === was.permissions
     // With a change that has no key, the settings that did not change: an entry changing one of them is
     // not for this event. A `colors` change counts only when it changes the main colour.
     const unchanged = new Map()

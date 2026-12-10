@@ -137,10 +137,13 @@ function createHandler ({ client, send, findEntry = findAuditEntry, wait = ms =>
     // The entry for this change, of the type(s) of change seen. A setting change's entry must change a
     // setting that changed here, to the value it has now; an overwrite's entry must be for an overwrite
     // that changed here, created or changed with the allow and deny it has now, removed with the allow
-    // and deny it had. An allow or deny Discord sent without a value is read as none ('0').
+    // and deny it had. An allow or deny Discord sent without a value is read as none ('0'). A change's
+    // entry lists only the side (allow or deny) that changed, so it must also change a side that changed
+    // here: else someone's earlier change of the other side, which still shows its value, would fit.
     const fits = new Map(changedProps.map(([prop, , key, show]) => [key, v => show(v) === show(state[prop])]))
     if (state.topic !== was.topic) fits.set('topic', v => (v ?? '') === (state.topic ?? ''))
     const overwriteFits = (e, ow, side) => (e.changes ?? []).every(c => !['allow', 'deny'].includes(c.key) || String(side in c ? c[side] : '0') === String(ow[c.key]))
+    const sideChanged = (e, id) => (e.changes ?? []).some(c => ['allow', 'deny'].includes(c.key) && state.overwrites.get(id)[c.key] !== was.overwrites.get(id)[c.key])
     const createdIds = new Set(created)
     const removedIds = new Set(removed)
     const updatedIds = new Set(updated)
@@ -149,7 +152,7 @@ function createHandler ({ client, send, findEntry = findAuditEntry, wait = ms =>
       if (e.action === AuditLogEvent.ChannelUpdate) return changesFit(e, fits)
       if (e.action === AuditLogEvent.ChannelOverwriteCreate) return createdIds.has(id) && overwriteFits(e, state.overwrites.get(id), 'new')
       if (e.action === AuditLogEvent.ChannelOverwriteDelete) return removedIds.has(id) && overwriteFits(e, was.overwrites.get(id), 'old')
-      if (e.action === AuditLogEvent.ChannelOverwriteUpdate) return updatedIds.has(id) && overwriteFits(e, state.overwrites.get(id), 'new')
+      if (e.action === AuditLogEvent.ChannelOverwriteUpdate) return updatedIds.has(id) && overwriteFits(e, state.overwrites.get(id), 'new') && sideChanged(e, id)
       return false
     }
     // One fetch per type, so other servers' activity (a burst of bans) does not push this entry out of

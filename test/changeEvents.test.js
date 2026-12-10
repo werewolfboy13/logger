@@ -323,9 +323,12 @@ test('a changed overwrite lists each permission as allowed, denied or inherited,
   assert.equal(fieldsOf(pkg)['role Mods'], '\nALLOW Manage Server\n⚖️ neutral/inherit Add Reactions\nDENY Send Messages')
   assert.equal(pkg.embeds[0].color, 0x123456)
   const { matches } = find.calls[0]
-  assert.equal(matches({ action: AuditLogEvent.ChannelOverwriteUpdate, extra: { id: 'r1' } }), true)
-  assert.equal(matches({ action: AuditLogEvent.ChannelOverwriteUpdate, extra: { id: 'r2' } }), false)
-  assert.equal(matches({ action: AuditLogEvent.ChannelOverwriteCreate, extra: { id: 'r1' } }), false)
+  // as Discord logs it: each side that changed, with its old and new value
+  const changes = [{ key: 'allow', old: String(P.ViewChannel | P.SendMessages), new: String(P.ViewChannel | P.ManageGuild) }, { key: 'deny', old: String(P.AddReactions), new: String(P.SendMessages) }]
+  assert.equal(matches({ action: AuditLogEvent.ChannelOverwriteUpdate, extra: { id: 'r1' }, changes }), true)
+  assert.equal(matches({ action: AuditLogEvent.ChannelOverwriteUpdate, extra: { id: 'r2' }, changes }), false)
+  assert.equal(matches({ action: AuditLogEvent.ChannelOverwriteCreate, extra: { id: 'r1' }, changes }), false)
+  assert.equal(matches({ action: AuditLogEvent.ChannelOverwriteUpdate, extra: { id: 'r1' }, changes: [] }), false, 'an entry that changed nothing')
 })
 
 test('a long list of changed permissions continues in a second field, as upstream', async () => {
@@ -454,9 +457,10 @@ test('a server update shows the changed settings with upstream texts, and matche
   assert.equal(opts.type, AuditLogEvent.GuildUpdate)
   assert.equal(opts.targetId, 'g1')
   assert.equal(opts.since, 9000)
-  // features has no audit-log key, so with it changed an entry for a setting not compared matches, but
-  // not one for a compared setting that did not change here
-  assert.equal(opts.matches({ changes: [{ key: 'banner_hash', new: 'b1' }] }), true)
+  // features has no audit-log key, but settings with a key changed too, so the entry has one of those
+  // keys: one without (a banner change, or nothing) is not this one
+  assert.equal(opts.matches({ changes: [{ key: 'banner_hash', new: 'b1' }] }), false)
+  assert.equal(opts.matches({ changes: [] }), false)
   assert.equal(opts.matches({ changes: [{ key: 'description', new: 'hi' }] }), false)
 
   const again = entries({ executor: user('mod') })
@@ -578,6 +582,44 @@ test('a role emoji change, which has no audit-log key, matches any entry for the
     role('r1', 'A', { guild, unicodeEmoji: '🔥' }), role('r1', 'B', { guild, unicodeEmoji: '🌊' }))
   assert.equal(both.calls[0].matches({ changes: [{ key: 'name', old: 'A', new: 'B' }] }), true)
   assert.equal(both.calls[0].matches({ changes: [{ key: 'name', old: 'B', new: 'C' }] }), false, 'a later rename by someone else')
+  assert.equal(both.calls[0].matches({ changes: [] }), false, 'the entry for a rename has the name')
+  assert.equal(both.calls[0].matches({ changes: [{ key: 'flags', old: 0, new: 1 }] }), false)
+
+  // the same when the permissions changed with the emoji: the entry has the permissions
+  const perms = entries({ executor: user('mod') })
+  await load('guildRoleUpdate').createHandler({ send: recorder(), findEntry: perms, wait: noWait })(
+    role('r1', 'A', { guild, unicodeEmoji: '🔥' }), role('r1', 'A', { guild, unicodeEmoji: '🌊', permissions: bits(P.SendMessages) }))
+  assert.equal(perms.calls[0].matches({ changes: [{ key: 'permissions', old: '0', new: String(P.SendMessages) }] }), true)
+  assert.equal(perms.calls[0].matches({ changes: [] }), false)
+  assert.equal(perms.calls[0].matches({ changes: [{ key: 'flags', old: 0, new: 1 }] }), false)
+})
+
+test('a role or server setting reset with no new value in the entry is read as its default', async () => {
+  const guild = guildWith()
+  const role0 = entries({ executor: user('mod') })
+  await load('guildRoleUpdate').createHandler({ send: recorder(), findEntry: role0, wait: noWait })(
+    role('r1', 'A', { guild, hoist: true, mentionable: true, permissions: bits(P.SendMessages) }), role('r1', 'A', { guild }))
+  const off = role0.calls[0].matches
+  assert.equal(off({ changes: [{ key: 'hoist', old: true }] }), true, 'hoist turned off')
+  assert.equal(off({ changes: [{ key: 'mentionable', old: true }] }), true, 'mentionable turned off')
+  assert.equal(off({ changes: [{ key: 'permissions', old: String(P.SendMessages) }] }), true, 'no permissions')
+  const role1 = entries({ executor: user('mod') })
+  await load('guildRoleUpdate').createHandler({ send: recorder(), findEntry: role1, wait: noWait })(
+    role('r1', 'A', { guild }), role('r1', 'A', { guild, hoist: true, mentionable: true, permissions: bits(P.SendMessages) }))
+  const on = role1.calls[0].matches
+  assert.equal(on({ changes: [{ key: 'hoist', old: false }] }), false, 'a reset, not this change to on')
+  assert.equal(on({ changes: [{ key: 'mentionable', old: false }] }), false)
+  assert.equal(on({ changes: [{ key: 'permissions', old: '0' }] }), false)
+
+  const settings = [['verificationLevel', 'verification_level'], ['explicitContentFilter', 'explicit_content_filter'], ['defaultMessageNotifications', 'default_message_notifications']]
+  for (const [prop, key] of settings) {
+    const down = entries({ executor: user('mod') })
+    await load('guildUpdate').createHandler({ send: recorder(), findEntry: down, wait: noWait })(serverWith({ [prop]: 1 }), serverWith({ [prop]: 0 }))
+    assert.equal(down.calls[0].matches({ changes: [{ key, old: 1 }] }), true, `${key} reset to 0`)
+    const up = entries({ executor: user('mod') })
+    await load('guildUpdate').createHandler({ send: recorder(), findEntry: up, wait: noWait })(serverWith({ [prop]: 0 }), serverWith({ [prop]: 1 }))
+    assert.equal(up.calls[0].matches({ changes: [{ key, old: 0 }] }), false, `${key}: a reset, not this change to 1`)
+  }
 })
 
 test('a role, server or topic update matches an entry by its new value, a missing one read as cleared', async () => {
@@ -611,7 +653,8 @@ test('a server update with features changed still rejects an entry that contradi
   await load('guildUpdate').createHandler({ send: recorder(), findEntry: find, wait: noWait })(serverWith({ name: 'G' }), serverWith({ name: 'H', features: ['COMMUNITY'] }))
   const { matches } = find.calls[0]
   assert.equal(matches({ changes: [{ key: 'name', old: 'G', new: 'H' }] }), true)
-  assert.equal(matches({ changes: [{ key: 'banner_hash', new: 'b1' }] }), true, 'features has no key, so an entry for a setting not compared')
+  assert.equal(matches({ changes: [{ key: 'banner_hash', new: 'b1' }] }), false, 'the name changed too, so the entry has the name')
+  assert.equal(matches({ changes: [] }), false)
   assert.equal(matches({ changes: [{ key: 'verification_level', old: 1, new: 2 }] }), false, 'the verification level did not change here')
   assert.equal(matches({ changes: [{ key: 'name', old: 'H', new: 'I' }] }), false)
 })
@@ -623,6 +666,26 @@ test('a server features change does not hold an entry for an unknown widget sett
   const known = entries({ executor: user('mod') })
   await load('guildUpdate').createHandler({ send: recorder(), findEntry: known, wait: noWait })(serverWith({ widgetEnabled: false }), serverWith({ widgetEnabled: false, features: ['COMMUNITY'] }))
   assert.equal(known.calls[0].matches({ changes: [{ key: 'widget_enabled', old: false, new: true }] }), false, 'known, and unchanged')
+})
+
+test('a server features change holds the settings not compared that it shows unchanged against an entry', async () => {
+  const held = { banner: 'b0', vanityURLCode: 'old', premiumProgressBarEnabled: false, safetyAlertsChannelId: 'c1', discoverySplash: 'd0', ownerId: 'u1', widgetChannelId: 'c2' }
+  // a new bit field on each update, with the same value
+  const flags = () => ({ systemChannelFlags: { bitfield: 4 } })
+  const find = entries()
+  await load('guildUpdate').createHandler({ send: recorder(), findEntry: find, wait: noWait })(serverWith({ ...held, ...flags() }), serverWith({ ...held, ...flags(), features: ['COMMUNITY'] }))
+  const { matches } = find.calls[0]
+  assert.equal(matches({ changes: [] }), true, 'a features change has no key')
+  for (const key of ['banner_hash', 'vanity_url_code', 'system_channel_flags', 'premium_progress_bar_enabled', 'safety_alerts_channel_id', 'discovery_splash_hash', 'owner_id', 'widget_channel_id']) {
+    assert.equal(matches({ changes: [{ key, old: 'x', new: 'y' }] }), false, `${key} did not change here`)
+  }
+  assert.equal(matches({ changes: [{ key: 'region', old: 'x', new: 'y' }] }), true, 'a setting not held')
+
+  // a banner that changed in this event is not held; a widget channel not known (null) is not either
+  const changed = entries()
+  await load('guildUpdate').createHandler({ send: recorder(), findEntry: changed, wait: noWait })(serverWith({ banner: 'b0', widgetChannelId: null }), serverWith({ banner: 'b1', widgetChannelId: null, features: ['COMMUNITY'] }))
+  assert.equal(changed.calls[0].matches({ changes: [{ key: 'banner_hash', old: 'b0', new: 'b1' }] }), true)
+  assert.equal(changed.calls[0].matches({ changes: [{ key: 'widget_channel_id', old: null, new: 'c2' }] }), true, 'not known to be unchanged')
 })
 
 test('a changed or created overwrite matches only an entry with its allow and deny as they are now', async () => {
@@ -637,7 +700,10 @@ test('a changed or created overwrite matches only an entry with its allow and de
   assert.equal(matches(update([{ key: 'deny', old: '0', new: String(P.SendMessages) }])), true)
   assert.equal(matches(update([{ key: 'deny', old: String(P.SendMessages), new: '0' }])), false, 'a later change back')
   assert.equal(matches(update([{ key: 'allow', old: String(P.ViewChannel), new: '0' }])), false)
-  assert.equal(matches(update([])), true)
+  // an entry must change a side that changed here: only the deny did
+  assert.equal(matches(update([])), false, 'an entry that changed nothing')
+  assert.equal(matches(update([{ key: 'allow', old: String(P.ViewChannel | P.SendMessages), new: String(P.ViewChannel) }])), false, 'an earlier change of the allow, which still shows its value')
+  assert.equal(matches(update([{ key: 'allow', old: String(P.ViewChannel), new: String(P.ViewChannel) }, { key: 'deny', old: '0', new: String(P.SendMessages) }])), true, 'both sides listed')
   const create = changes => ({ action: AuditLogEvent.ChannelOverwriteCreate, extra: { id: 'u9' }, changes })
   assert.equal(matches(create([{ key: 'allow', new: String(P.ViewChannel) }, { key: 'deny', new: '0' }])), true)
   assert.equal(matches(create([{ key: 'allow', new: String(P.SendMessages) }, { key: 'deny', new: '0' }])), false)

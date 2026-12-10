@@ -48,11 +48,12 @@ function changeOf (entry, key) {
 // discord.js leaves `new` out when Discord sends no new value (a value cleared, such as a topic or an
 // icon removed); fits reads a missing value as cleared, so a later clear does not fit an earlier set.
 //
-// anyKey: a change with no audit-log key (a role's emoji, a server's features) was seen too, so an
-// entry with none of the keys may still be this one. Such an entry must not change a setting that did
-// not change here: unchanged maps the audit-log keys of those settings to a test of whether a change
-// of that key alters the setting ((change) => boolean; by default any change of the key does). An
-// entry for this event cannot have changed a setting the event shows as unchanged.
+// anyKey: only changes with no audit-log key (a role's emoji, a server's features) were seen, so an
+// entry with none of the keys may still be this one. (When a setting with a key changed too, the
+// entry for the event has that key, so the caller leaves anyKey off.) Such an entry must not change a
+// setting that did not change here: unchanged maps the audit-log keys of those settings to a test of
+// whether a change of that key alters the setting ((change) => boolean; by default any change of the
+// key does). An entry for this event cannot have changed a setting the event shows as unchanged.
 function changesFit (entry, fits, anyKey = false, unchanged = new Map()) {
   const changes = entry.changes ?? []
   const shared = changes.filter(c => fits.has(c.key))

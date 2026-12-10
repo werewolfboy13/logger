@@ -31,8 +31,9 @@ const link = url => url ? `[This](${url})` : 'None'
 // field]. The field names and texts are upstream's. Upstream also showed the voice region, which
 // servers no longer have. Settings upstream did not show (banner, owner, vanity URL, system channel
 // flags, safety alerts channel, boost progress bar) are not compared either. Discord's audit log has no
-// key for features, so a features change matches any server-update entry that does not set another
-// changed setting to a different value, nor change a setting that did not change.
+// key for features, so a change only of the features matches any server-update entry that does not
+// change a setting that did not change (compared or HELD). With another setting changed too, the entry
+// must have that setting's key, as for any other change.
 const PROPS = [
   ['systemChannelId', ['system_channel_id'], (a, b, g) => ({ name: 'Welcome Message Channel', value: nowWas(channel(g, a), channel(g, b)) })],
   ['afkTimeout', ['afk_timeout'], (a, b) => ({ name: 'AFK Timeout', value: nowWas(a ? a / 60 : 'None', b ? b / 60 : 'None', ' minutes') })],
@@ -55,6 +56,24 @@ const PROPS = [
   ['preferredLocale', ['preferred_locale'], (a, b) => ({ name: 'Server Locale', value: nowWas(a, b) })],
   ['description', ['description'], (a, b) => ({ name: 'Server Description', value: nowWas(text(a), text(b)) })]
 ]
+// A setting's value when Discord sends a change of it with no new value (reset to its default).
+const MISSING = { verificationLevel: 0, explicitContentFilter: 0, defaultMessageNotifications: 0 }
+// Settings not compared but held against a features-only change when the event shows them unchanged
+// (an entry changing one is not for this event): [property, audit-log change keys, (guild) => value].
+// The widget channel, like the widget setting, is left out while it is not known (null): discord.js
+// keeps null when Discord sends none.
+const HELD = [
+  ['banner', ['banner_hash'], g => g.banner],
+  ['vanityURLCode', ['vanity_url_code'], g => g.vanityURLCode],
+  // discord.js makes a new bit field on each update that carries it, so its number is compared
+  ['systemChannelFlags', ['system_channel_flags'], g => g.systemChannelFlags?.bitfield],
+  ['premiumProgressBarEnabled', ['premium_progress_bar_enabled'], g => g.premiumProgressBarEnabled],
+  ['safetyAlertsChannelId', ['safety_alerts_channel_id'], g => g.safetyAlertsChannelId],
+  ['discoverySplash', ['discovery_splash_hash'], g => g.discoverySplash],
+  ['ownerId', ['owner_id'], g => g.ownerId],
+  ['widgetChannelId', ['widget_channel_id'], g => g.widgetChannelId]
+]
+const UNKNOWN_WHEN_NULL = ['widgetEnabled', 'widgetChannelId']
 
 // The server's settings changed, with who changed them from the audit log. The old and new server are
 // compared (upstream read the changes from the audit-log entry).
@@ -84,17 +103,18 @@ function createHandler ({ send, findEntry = findAuditEntry, wait = ms => new Pro
     // The entry for this change: it changes a setting that changed here, to the value it has now (see
     // changesFit). So two people who change settings moments apart, the same one or not, are each
     // credited with their own change; one Discord sent without a new value (a cleared icon or
-    // description) is read as clearing it.
+    // description, a level reset to 0) is read as clearing it.
     const fits = new Map()
     for (const [prop, ks, field] of changed) {
-      for (const k of ks) fits.set(k, v => field(v, was[prop], newGuild).value === field(state[prop], was[prop], newGuild).value)
+      const read = v => prop in MISSING ? v ?? MISSING[prop] : v
+      for (const k of ks) fits.set(k, v => field(read(v), was[prop], newGuild).value === field(state[prop], was[prop], newGuild).value)
     }
-    const anyEntry = changed.some(([, k]) => !k.length)
-    // With a features change (no key), the settings that did not change: an entry changing one of them
-    // is not for this event. The widget setting is left out while it is not known (null).
+    const anyEntry = changed.every(([, k]) => !k.length)
+    // With only a features change (no key), the settings that did not change: an entry changing one of
+    // them is not for this event. The widget settings are left out while they are not known (null).
     const unchanged = new Map()
-    for (const [prop, ks] of PROPS) {
-      if (state[prop] !== was[prop] || (prop === 'widgetEnabled' && (was[prop] === null || state[prop] === null))) continue
+    for (const [prop, ks] of [...PROPS, ...HELD]) {
+      if (state[prop] !== was[prop] || (UNKNOWN_WHEN_NULL.includes(prop) && (was[prop] === null || state[prop] === null))) continue
       for (const k of ks) unchanged.set(k)
     }
     const look = () => findEntry(newGuild, {
@@ -127,6 +147,7 @@ function createHandler ({ send, findEntry = findAuditEntry, wait = ms => new Pro
 function stateOf (guild) {
   const state = { features: [...(guild.features ?? [])].sort() }
   for (const [prop] of PROPS) if (prop !== 'features') state[prop] = guild[prop] ?? null
+  for (const [prop, , read] of HELD) state[prop] = read(guild) ?? null
   return state
 }
 
