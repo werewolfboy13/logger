@@ -117,15 +117,7 @@ git clone https://github.com/werewolfboy13/logger && cd logger
 cp env.example .env && chmod 600 .env
 ```
 
-Fill in `.env` as in the quick start, then build and start:
-
-```bash
-docker compose up -d --build
-```
-
-Build from a clean checkout. The build copies everything under `src/` that isn't excluded in
-`.dockerignore`, so a stray local file there (notes, a config with secrets) would end up in the
-image. `git status --ignored src` shows anything that isn't part of the repository.
+Fill in `.env` as in the quick start.
 
 The image builds on [Docker Hardened Images](https://docs.docker.com/dhi/) by default, which needs a
 free Docker account and `docker login dhi.io`. Without one, use the official Node images instead by
@@ -136,7 +128,18 @@ NODE_IMAGE=node:26-slim
 NODE_DEV_IMAGE=node:26
 ```
 
-The build runs the test suite with networking turned off; a failing test stops the build.
+Build from a clean checkout. The build copies everything under `src/` that isn't excluded in
+`.dockerignore`, so a stray local file there (notes, a config with secrets) would end up in the
+image. `git status --ignored src` shows anything that isn't part of the repository.
+
+Then build and start. The build runs the test suite with networking turned off; a failing test stops
+the build.
+
+```bash
+docker compose up -d --build
+```
+
+Then carry on with steps 5 to 7 of the quick start (invite, slash commands, `/setup`).
 
 A local build is tagged with the same name as the published image
 (`werewolfboy13/logger:${LOGGER_TAG}`), so it replaces the pulled one. To go back to the published
@@ -164,30 +167,35 @@ Docker Hardened Images databases below). Redis holds only a cache.
 `docker compose down` keeps the volume. **`docker compose down -v` deletes it, and with it every
 server's settings.**
 
-Back up (replace `logger` with your `PGUSER` and `PGDATABASE` if you changed them). The second line
-checks the whole dump, and `chmod 600` keeps it readable only by you, since it holds every server's
-settings:
+Back up (replace `logger` with your `PGUSER` and `PGDATABASE` if you changed them). Each run writes a
+new file named with the date and time, so it never overwrites an earlier backup. `umask 077` makes
+the file readable only by you from the start, since it holds every server's settings, and the second
+command checks the whole dump:
 
 ```bash
-docker compose exec -T postgres pg_dump -U logger -d logger -Fc > logger-$(date +%F).dump && chmod 600 logger-$(date +%F).dump && \
-  docker compose exec -T postgres pg_restore -f - < logger-$(date +%F).dump > /dev/null && echo "Dump OK"
+(umask 077 && f=logger-$(date +%F-%H%M%S).dump && docker compose exec -T postgres pg_dump -U logger -d logger -Fc > "$f" && \
+  docker compose exec -T postgres pg_restore -f - < "$f" > /dev/null && echo "Dump OK: $f")
 ```
 
-Keep it only if it prints `Dump OK`.
+Keep the file only if it prints `Dump OK` with its name. If it doesn't, delete the file that run
+left behind (the newest `logger-*.dump`).
 
 Keep a copy of `AES_KEY` with the backups: the stored messages in them can't be read without it.
 
-Restore into a running stack (use your backup's file name). Paste it as one block: the `&&`s stop it
-at the first failure, so the bot doesn't start on a half-restored database:
+Restore into a running stack (put your backup's file name in both places). Paste it as one block:
+the first command checks the dump before anything is touched, and `--single-transaction` makes the
+restore all or nothing, so a failure leaves the current data as it was:
 
 ```bash
-docker compose stop logger && \
-  docker compose exec -T postgres pg_restore -U logger -d logger --clean --if-exists --no-owner < logger-2026-12-01.dump && \
+docker compose exec -T postgres pg_restore -f - < logger-2026-12-01-120000.dump > /dev/null && \
+  docker compose stop logger && \
+  docker compose exec -T postgres pg_restore -U logger -d logger --clean --if-exists --no-owner --single-transaction < logger-2026-12-01-120000.dump && \
   docker compose start logger
 ```
 
-If it stops after the bot was stopped, don't start the bot until a restore succeeds: `--clean` has
-already dropped the tables. Fix the cause and paste the block again; it is safe to repeat.
+If it stops at the first command, the dump is damaged or missing and nothing was changed. If it
+stops later, the database is unchanged too: run `docker compose start logger`, or fix the cause and
+paste the block again.
 
 ## Optional: Postgres and Redis on Docker Hardened Images
 
@@ -211,7 +219,7 @@ use `logger` as the Postgres user and database; put yours in if you changed `PGU
 
    ```bash
    docker compose stop logger
-   docker compose exec -T postgres pg_dump -U logger -d logger -Fc > logger-switch.dump && chmod 600 logger-switch.dump && \
+   (umask 077 && docker compose exec -T postgres pg_dump -U logger -d logger -Fc > logger-switch.dump) && \
      docker compose exec -T postgres pg_restore -f - < logger-switch.dump > /dev/null && echo "Dump OK"
    ```
 
@@ -219,9 +227,9 @@ use `logger` as the Postgres user and database; put yours in if you changed `PGU
    `docker compose start logger` and look at the error.
 
 3. Stop the stack, and record the switch in `.env`, so that every later `docker compose` command
-   (updates included) uses the DHI images. If you have a `compose.override.yaml` (or `.yml`), add
-   `:compose.override.yaml` (or `.yml`) to the end of the `COMPOSE_FILE` line afterwards, or it
-   stops loading:
+   (updates included) uses the DHI images. Compose then stops loading an override file by itself:
+   if you have one (`compose.override.yaml`, `compose.override.yml`, or the `docker-compose.override`
+   versions), add `:` and its file name to the end of the `COMPOSE_FILE` line afterwards:
 
    ```bash
    docker compose down
@@ -235,13 +243,15 @@ use `logger` as the Postgres user and database; put yours in if you changed `PGU
 
    ```bash
    docker compose up -d --wait postgres redis && \
-     docker compose exec -T postgres pg_restore -U logger -d logger --clean --if-exists --no-owner < logger-switch.dump && \
+     docker compose exec -T postgres pg_restore -U logger -d logger --clean --if-exists --no-owner --single-transaction < logger-switch.dump && \
      docker compose up -d
    ```
 
    If it stops, the bot hasn't started. Fix the cause and paste the same block again; it is safe to
    repeat. To give up instead, run the two commands in step 2 of switching back, then
    `docker compose up -d`: the official images' data is untouched by a failed switch to DHI.
+
+Once you're happy with the switch, delete `logger-switch.dump`, or keep it somewhere safe as a backup.
 
 ### Switching back to the official images
 
@@ -261,12 +271,12 @@ use `logger` as the Postgres user and database; put yours in if you changed `PGU
    backup.
 
    If it stops, the bot hasn't started. Fix the cause and paste the same block again; it is safe to
-   repeat. Don't start the bot on the official images until it succeeds: a restore that failed
-   partway leaves `pgdata` incomplete. To give up and stay on DHI instead, run the two commands in
+   repeat. Don't start the bot on the official images until it succeeds: until then `pgdata` holds
+   only the older data from before you switched to DHI. To give up and stay on DHI instead, run the two commands in
    step 3 of switching to DHI (and its override note, if you have one), then `docker compose up -d`:
    the DHI data is untouched.
 
-Once you're happy with the switch, delete `logger-switch.dump`, or keep it somewhere safe as a backup.
+Again, delete `logger-switch.dump` or keep it somewhere safe once you're happy.
 
 ## Running without Docker
 
@@ -348,7 +358,7 @@ Windows doesn't need it.
    ```bash
    docker compose stop loggerbot
    docker compose up -d --wait postgres
-   docker compose exec -T postgres pg_dump -U YOUR_PGUSER -d YOUR_PGDATABASE -Fc > logger.dump && chmod 600 logger.dump && \
+   (umask 077 && docker compose exec -T postgres pg_dump -U YOUR_PGUSER -d YOUR_PGDATABASE -Fc > logger.dump) && \
      docker compose exec -T postgres pg_restore -f - < logger.dump > /dev/null && echo "Dump OK"
    ```
 
@@ -368,7 +378,7 @@ Windows doesn't need it.
 
    ```bash
    docker compose up -d --wait postgres &&
-   docker compose exec -T postgres pg_restore -U YOUR_PGUSER -d YOUR_PGDATABASE --clean --if-exists --no-owner < logger.dump &&
+   docker compose exec -T postgres pg_restore -U YOUR_PGUSER -d YOUR_PGDATABASE --clean --if-exists --no-owner --single-transaction < logger.dump &&
    docker compose up -d
    ```
 
@@ -389,4 +399,5 @@ Windows doesn't need it.
    sudo rm -rf pgdata redisdata
    ```
 
-   The service is now called `logger` (it was `loggerbot`).
+   The service is now called `logger` (it was `loggerbot`). Keep one copy of `logger.dump`
+   somewhere safe as a backup, or delete both copies.

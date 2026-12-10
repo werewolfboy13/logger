@@ -6,8 +6,8 @@
 #   COMPOSE_PATH_SEPARATOR=:
 #   COMPOSE_FILE=compose.yaml:compose.dhi.yaml
 #
-# With these lines, a compose.override.yaml (or .yml) no longer loads by itself: append
-# `:compose.override.yaml` to COMPOSE_FILE to keep it.
+# With these lines, an override file (compose.override.yaml or .yml, or the docker-compose.override
+# versions) no longer loads by itself: append `:` and its file name to COMPOSE_FILE to keep it.
 #
 # To switch an existing install without losing data, follow docs/SELFHOST.md. Passing
 # `-f compose.yaml -f compose.dhi.yaml` instead works too, but then every later command needs the
