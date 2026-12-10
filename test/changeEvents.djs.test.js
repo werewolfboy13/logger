@@ -1605,3 +1605,85 @@ test('credit: a main colour change logged under colors only is not credited to a
   await load('guildRoleUpdate').createHandler(deps(send, { now: () => T0 }))(oldRole, role)
   assert.match(idOf(send.sent[0]), /Perpetrator = 401/)
 })
+
+// review round 9
+
+// The fallback kept from the first look still counts on the second, though other activity pushed it off
+// the page: A (401) denies Add Reactions on the Mods overwrite whose allow the bot has stale, and A's
+// entry (a fallback) is in the page on the first look. During the wait a lockdown bot (900) changes the
+// @everyone overwrite on 50 other channels, so the second look's page of 50 overwrite changes no longer
+// has A's entry. A is still credited.
+const lockdown = (n, from) => Array.from({ length: n }, (_, i) => ({ ...entryOf(T0 + from + 20 * i, '900', AuditLogEvent.ChannelOverwriteUpdate, String(7000 + i), [{ key: 'deny', old_value: '0', new_value: String(P.SendMessages) }]), options: { id: '100', type: '0', role_name: '@everyone' } })).reverse()
+const undenied = { key: 'deny', old_value: String(P.AddReactions), new_value: '0' }
+test('credit: a stale-copy change whose entry is on the first look is credited, though a burst pushes it off the page by the second', async () => {
+  const { client, guild, old, updated } = staleOverwrite()
+  const a = overwriteChange(T0 - 100, '401', [migratedAllow, denied])
+  const visible = clock => clock >= T0 + 2000 ? [...lockdown(50, 200), a] : [a]
+  assert.ok(!visible(T0 + 3010).slice(0, 50).includes(a), 'A\'s entry is off the second look\'s page')
+  const calls = countedAudit(guild, visible, [T0 + 10, T0 + 3010])
+  const send = recorder()
+  await load('channelUpdate').createHandler({ client: clientFor(client), ...deps(send, { now: () => T0 }) })(old, updated)
+  assert.match(idOf(send.sent[0]), /User = 401/)
+  assert.equal(calls.length, 2)
+})
+// ...and is not passed over for a later identical entry that is on the second look's page: C (403)
+// reverts the deny and B (402) denies it again during the wait, and the bot's 48 changes push A's entry off.
+test('credit: a stale-copy change whose entry is pushed off the page is not credited to a later identical entry', async () => {
+  const { client, guild, old, updated } = staleOverwrite()
+  const a = overwriteChange(T0 - 100, '401', [migratedAllow, denied])
+  const c = overwriteChange(T0 + 500, '403', [migratedAllow, undenied])
+  const b = overwriteChange(T0 + 1000, '402', [migratedAllow, denied])
+  const visible = clock => clock >= T0 + 2000 ? [...lockdown(48, 1100), b, c, a] : [a]
+  assert.ok(!visible(T0 + 3010).slice(0, 50).includes(a), 'A\'s entry is off the second look\'s page')
+  fakeAudit(guild, visible, [T0 + 10, T0 + 3010])
+  const send = recorder()
+  await load('channelUpdate').createHandler({ client: clientFor(client), ...deps(send, { now: () => T0 }) })(old, updated)
+  assert.match(idOf(send.sent[0]), /User = 401/)
+})
+// Of two fallbacks as close to the time the handler started, the older is credited: the event's own entry
+// is usually written before the bot handles the event. Two identical stale-copy change entries, 500 ms
+// either side of it.
+test('credit: of two stale-copy entries as close to the event, the older is credited', async () => {
+  const { client, guild, old, updated } = staleOverwrite()
+  const a = overwriteChange(T0 - 500, '401', [migratedAllow, denied])
+  const b = overwriteChange(T0 + 500, '402', [migratedAllow, denied])
+  fakeAudit(guild, () => [b, a], [T0 + 10, T0 + 3010])
+  const send = recorder()
+  await load('channelUpdate').createHandler({ client: clientFor(client), ...deps(send, { now: () => T0 }) })(old, updated)
+  assert.match(idOf(send.sent[0]), /User = 401/)
+})
+// The same across types, and whichever type is looked up first: the bot's copies of the Mods and the
+// @everyone overwrites are stale; the Mods overwrite now denies Add Reactions and the @everyone one is
+// gone. A change entry for Mods and a removal entry for @everyone each fit only as a fallback.
+const twoStale = () => {
+  const { client, guild } = setup([rawChannel({ permission_overwrites: [{ id: '500', type: 0, allow: stale, deny: '0' }, { id: '100', type: 0, allow: stale, deny: '0' }] })])
+  const { old, updated } = client.actions.ChannelUpdate.handle(rawChannel({ permission_overwrites: [{ id: '500', type: 0, allow: migrated, deny: String(P.AddReactions) }] }))
+  return { client, guild, old, updated }
+}
+const everyoneRemoval = (at, userId) => ({ ...removalOf(at, userId, migrated), options: { id: '100', type: '0', role_name: '@everyone' }, changes: [{ key: 'id', old_value: '100' }, { key: 'type', old_value: 0 }, { key: 'allow', old_value: migrated }, { key: 'deny', old_value: '0' }] })
+for (const [label, older, newer] of [
+  ['the older in the type looked up last (removals)', at => everyoneRemoval(at, '401'), at => overwriteChange(at, '402', [migratedAllow, denied])],
+  ['the older in the type looked up first (changes)', at => overwriteChange(at, '401', [migratedAllow, denied]), at => everyoneRemoval(at, '402')]
+]) {
+  test(`credit: of two stale-copy entries of two types as close to the event, the older is credited, ${label}`, async () => {
+    const { client, guild, old, updated } = twoStale()
+    const [a, b] = [older(T0 - 500), newer(T0 + 500)]
+    const types = countedAudit(guild, () => [b, a], [T0 + 10, T0 + 10, T0 + 3010, T0 + 3010])
+    const send = recorder()
+    await load('channelUpdate').createHandler({ client: clientFor(client), ...deps(send, { now: () => T0 }) })(old, updated)
+    assert.deepEqual(types, [AuditLogEvent.ChannelOverwriteUpdate, AuditLogEvent.ChannelOverwriteDelete, AuditLogEvent.ChannelOverwriteUpdate, AuditLogEvent.ChannelOverwriteDelete])
+    assert.match(idOf(send.sent[0]), /User = 401/)
+  })
+}
+// The closest fallback is credited when it is of the type looked up first, not only when it is of the
+// last: A's (401) change entry for Mods, 100 ms before the event; B's (402) removal of @everyone, 1 s after.
+test('credit: of stale-copy fallbacks of two types, the closest is credited when it is of the type looked up first', async () => {
+  const { client, guild, old, updated } = twoStale()
+  const a = overwriteChange(T0 - 100, '401', [migratedAllow, denied])
+  const b = everyoneRemoval(T0 + 1000, '402')
+  const types = countedAudit(guild, () => [b, a], [T0 + 10, T0 + 10, T0 + 3010, T0 + 3010])
+  const send = recorder()
+  await load('channelUpdate').createHandler({ client: clientFor(client), ...deps(send, { now: () => T0 }) })(old, updated)
+  assert.deepEqual(types, [AuditLogEvent.ChannelOverwriteUpdate, AuditLogEvent.ChannelOverwriteDelete, AuditLogEvent.ChannelOverwriteUpdate, AuditLogEvent.ChannelOverwriteDelete])
+  assert.match(idOf(send.sent[0]), /User = 401/)
+})

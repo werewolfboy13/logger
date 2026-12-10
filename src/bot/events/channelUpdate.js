@@ -184,14 +184,22 @@ function createHandler ({ client, send, findEntry = findAuditEntry, wait = ms =>
     // removal of the overwrite re-created with more bits is not credited while the first removal's own
     // entry comes within the wait.
     const exactDelete = (e, ow) => ['allow', 'deny'].every(k => bitsOf(sideOf(e, k, 'old')) === ow[k])
-    // The entry of the type being looked up that fits only with a stale copy (a delete with more bits, or
-    // a change listing a stale side unchanged, below) and is closest in time to the event, taken on the
-    // second look if none fits in full. Closest, not newest: such entries cannot be told apart, and one
-    // that was already in the page on the first look (the event's own) is not passed over for a later
-    // identical one (someone who redid the change after it was reverted). findEntry tries only entries
-    // for this channel, of that type and in the window, newest first; of two as close, the first tried is kept.
+    // The entry that fits only with a stale copy (a delete with more bits, or a change listing a stale side
+    // unchanged, below) and is closest to the time the handler started (`since`), of any type looked up and
+    // of both looks, taken on the second look if none fits in full. Closest, not newest: such entries
+    // cannot be told apart, and the event's own is not passed over for a later identical one (someone who
+    // redid the change after it was reverted), even when other activity in this server pushed it off the
+    // page by the second look: the one kept from the first look still counts. findEntry tries only entries
+    // for this channel, of the type looked up and in the window; `since`, the window and what fits are the
+    // same on both looks. Of two as close, the older is kept: the event's own entry is usually written
+    // before the bot handles the event.
     let fallback = null
-    const closer = (a, b) => !b || Math.abs((a.createdTimestamp ?? 0) - since) < Math.abs((b.createdTimestamp ?? 0) - since)
+    const ts = e => e.createdTimestamp ?? 0
+    const closer = (a, b) => {
+      if (!b) return true
+      const [da, db] = [Math.abs(ts(a) - since), Math.abs(ts(b) - since)]
+      return da < db || (da === db && ts(a) < ts(b))
+    }
     // A change entry that lists a side unchanged (a no-op, old and new as the side is now) where the bot's
     // copy of that side differs only by lacking bits fits if the bot's copy is stale (Discord added the
     // bits on its side, see deleteFits): the entry then changed only its other side. The event cannot show
@@ -229,7 +237,8 @@ function createHandler ({ client, send, findEntry = findAuditEntry, wait = ms =>
     }
     // One fetch per type, so other activity in this server (a burst of bans) does not push this entry out
     // of the page; usually one type changed. The newest entry that fits in full, of any type, is taken; on
-    // the second look, when none does, the fallback closest to the event, of any type.
+    // the second look, when none does, the fallback closest to the time the handler started (`since`), of
+    // any type and of either look.
     const types = [
       ...(fits.size ? [AuditLogEvent.ChannelUpdate] : []),
       ...(created.length ? [AuditLogEvent.ChannelOverwriteCreate] : []),
@@ -238,14 +247,12 @@ function createHandler ({ client, send, findEntry = findAuditEntry, wait = ms =>
     ]
     const newer = (a, b) => a && (!b || (a.createdTimestamp ?? 0) > (b.createdTimestamp ?? 0))
     const look = async (last) => {
-      let [newest, closestFallback] = [null, null]
+      let newest = null
       for (const type of types) {
-        fallback = null
         const entry = await findEntry(guild, { type, limit: 50, targetId: newChannel.id, maxAgeMs: MAX_AGE_MS, since, matches }, logger)
         if (newer(entry, newest)) newest = entry
-        if (last && fallback && closer(fallback, closestFallback)) closestFallback = fallback
       }
-      return newest ?? closestFallback
+      return newest ?? (last ? fallback : null)
     }
     // A role deleted since the event: its overwrite's removal is not logged either. Checked before the
     // second look too, so the updates for a deleted role's overwrites that arrive before the role delete
