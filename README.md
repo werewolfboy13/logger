@@ -10,8 +10,9 @@
 
 This branch is moving Logger from the eris library to discord.js, ahead of a public Docker image
 (`werewolfboy13/logger` on Docker Hub, no login needed). **It is not ready to use yet:** the bot
-starts and stays connected, but logs only what the steps marked done below cover. To run Logger
-today, use the upstream `selfhost` branch, which still uses eris.
+logs every event type, but its slash commands (including `/setup`) don't answer yet (step 6), so
+only servers already set up under upstream's bot are logged. To run Logger today, use the upstream
+`selfhost` branch, which still uses eris.
 
 | Step | What it covers | Status |
 |---|---|---|
