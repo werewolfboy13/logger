@@ -32,22 +32,12 @@ through `<`, and Windows PowerShell 5.1's `>` corrupts them.
 
    `chmod 600` makes `.env` readable only by you: it will hold the bot token and passwords.
 
-   If it says `~/logger already exists`, nothing was downloaded and nothing was changed:
-   - If that folder is your current setup, keep using it. Don't download `env.example` into it
-     again: that would replace your `.env` and its keys.
-   - If it is an old install from upstream (it has a `docker-compose.yml` and a `pgdata` folder),
-     follow "Moving from upstream's `docker-compose.yml`" below instead. Don't rename the folder
-     before its step 1 has stopped the old stack: renaming it while that stack runs leaves Docker
-     unable to stop it from the folder.
-   - If `ls -ld ~/logger` shows `->`, it is a link to a folder elsewhere, for example on a drive
-     that isn't plugged in. Plug the drive in and use that setup (see Backups if it is an exFAT or
-     FAT32 drive). If `docker volume ls` lists no volume starting with `logger_pgdata`, that setup
-     never ran on this computer: remove the link (`rm ~/logger`) and paste the block again. If it
-     lists one, that setup's database is still in Docker, and any new setup needs that setup's
-     `PGPASSWORD` and `AES_KEY`, so get them from the drive first.
-   - If it is left from a run of this block that stopped at a download, move it aside rather than
-     deleting it: `mv ~/logger ~/logger-partial` (use a name that doesn't exist yet), then paste the
-     block again. Delete `~/logger-partial` once the new setup works.
+   If it says `~/logger already exists`, nothing was downloaded and nothing was changed. If that
+   folder is your current setup, keep using it, and never download `env.example` into it again: that
+   would replace your `.env` and its keys. If it is an old install from upstream (it has a
+   `docker-compose.yml` and a `pgdata` folder), follow "Moving from upstream's `docker-compose.yml`"
+   below instead. Otherwise move it aside (`mv ~/logger ~/logger-old`, using a name that doesn't
+   exist yet) and paste the block again.
 
 2. Create the bot in the [Discord developer portal](https://discord.com/developers/applications):
    - **New Application**, then **Bot**. Copy the token (**Reset Token**).
@@ -240,46 +230,15 @@ one of them fails this way: run it again. A run you interrupt (Ctrl-C, a closed 
 a temporary `logger-*.dump.part.*` file behind: delete it. The `.dump` files made by this guide's
 commands are complete, checked backups.
 
-Run the backup in the logger folder, kept in your home folder on the main disk. Its final step needs
-a disk that supports hard links, as normal Linux, macOS and Windows (NTFS) disks do. USB drives
-formatted exFAT or FAT32, and some network shares, don't. On such a drive the backup stops with an
-`ln` error (`Operation not supported` on macOS, `failed to create hard link … Operation not
-permitted` on Linux, WSL and Git Bash), then prints `Backup failed, nothing kept`. These drives, and
-many network shares, also can't keep files readable only by you, so `.env` and the backups there may
-be readable by other users even when a backup succeeds.
+Run the backup in the logger folder, kept in your home folder on the main disk. Its last step needs
+hard links, which USB drives formatted exFAT or FAT32 and some network shares don't support: there
+it stops with an `ln` error and `Backup failed, nothing kept`. Those drives also can't keep `.env`
+and the backups readable only by you. If your logger folder is on one, make a new one in your home
+folder (step 1 of the quick start, or the clone block in Building from source), copy `.env` and any
+`.dump` files across from the old folder, run `chmod 600` on each of them, and then delete the old
+folder from the drive. `compose.yaml` names the project, so the new folder uses the same database.
 
-If the logger folder is on such a drive or share, move the whole folder, with its hidden `.env`, to
-your home folder, then make the secrets private again (those drives don't keep that setting). If it
-is a clone (Building from source), don't move it: clone again into your home folder as in Building
-from source, copy `.env` and any `.dump` files across from the old folder, run `chmod 600` on each
-copied file, then delete the old folder from the drive (files moved off these drives can't be read
-by the image build). If `~/logger` is a link to that folder (`ls -ld ~/logger` shows `->`), remove
-the link first (`rm ~/logger`). Edit the block before pasting it: type the folder's current path
-inside the quotes on the first line, or delete `"/path/to/logger"`, quotes included, and put in its
-place what the terminal types when you drag the folder onto its window. Add the name of each `.dump`
-file you moved to the end of the last line. If the folder isn't called `logger`, use its real name
-in the second line, in quotes if it has spaces (`cd ~/"My Bot"`). Then paste it as one block:
-
-```bash
-command mv "/path/to/logger" ~/ &&
-  cd ~/logger &&
-  chmod 600 .env
-```
-
-If the `mv:` line says `Directory not empty`, a different `~/logger` already exists and nothing was
-moved: check what it is, rename it (to a name that doesn't exist yet), and paste the block again. If
-the `mv:` line says `No such file or directory`, the path in the first line is wrong and nothing was
-moved: fix it and paste the block again. If the `mv:` line says `are identical`, `cannot overwrite
-non-directory` or `Not a directory`, `~/logger` is a link and nothing was moved: remove the link
-(`rm ~/logger`) and paste the block again. If instead `cd` or `chmod` reports an error, the folder
-was moved: fix that line and run it and the lines after it, not the whole block.
-
-Delete any leftover `.part` file. If you copied the folder instead (a file manager does that between
-drives), delete the old folder from the drive and empty the Trash: its `.env` holds your secrets. The
-database is in a Docker volume, not in the folder, and `compose.yaml` names the project, so the moved
-folder runs the same stack, even while it is running. Use only the moved folder from then on. Back up
-there, and copy the `.dump` file to the drive if you want a copy on it: anyone who has the drive can
-read it.
+Copy backups to a drive only as an extra copy: anyone who has the drive can read them.
 
 Keep a copy of `AES_KEY` with the backups, somewhere private: the stored messages in them can't be
 read without it.
