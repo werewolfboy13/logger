@@ -91,7 +91,8 @@ test('the voice and emoji files listen to the right discord.js events with their
   }
 })
 
-// Each row: the change, the old and new state fields, and which one setting logs it (or none).
+// Each row: the change, the old and new state fields, and which setting logs it (or none). A list:
+// one update that eris split into two events, each logged by its own file.
 const TRANSITIONS = [
   ['join', {}, { channelId: 'v1' }, 'voiceChannelJoin'],
   ['join a stage', {}, { channelId: 's1' }, 'voiceChannelJoin'],
@@ -107,11 +108,19 @@ const TRANSITIONS = [
   ['video', { channelId: 'v1' }, { channelId: 'v1', selfVideo: true }, null],
   ['suppress', { channelId: 's1', suppress: true }, { channelId: 's1', suppress: false }, null],
   ['request to speak', { channelId: 's1' }, { channelId: 's1', requestToSpeakTimestamp: 5 }, null],
-  // moved and muted in one event (an API call can do both): logged as the move only
-  ['switch and server mute at once', { channelId: 'v1' }, { channelId: 'v2', serverMute: true }, 'voiceChannelSwitch'],
+  // moved and muted in one event (an API call can do both): eris emitted the move and the mute
+  ['switch and server mute at once', { channelId: 'v1' }, { channelId: 'v2', serverMute: true }, ['voiceChannelSwitch', 'voiceStateUpdate']],
+  ['switch and server undeafen at once', { channelId: 'v1', serverDeaf: true }, { channelId: 'v2' }, ['voiceChannelSwitch', 'voiceStateUpdate']],
+  ['switch while self muting', { channelId: 'v1' }, { channelId: 'v2', selfMute: true }, 'voiceChannelSwitch'],
+  // back in voice (the state of the last session is cached) and server muted in the same update
+  ['rejoin and server mute at once', {}, { channelId: 'v1', serverMute: true }, ['voiceChannelJoin', 'voiceStateUpdate']],
+  ['rejoin still server muted', { serverMute: true }, { channelId: 'v1', serverMute: true }, 'voiceChannelJoin'],
+  // upstream's voiceStateUpdate logged only a member in a channel
+  ['leave and server mute at once', { channelId: 'v1' }, { serverMute: true }, 'voiceChannelLeave'],
   ['nothing changed', { channelId: 'v1' }, { channelId: 'v1' }, null],
   // discord.js's old state for a member it has not seen in voice has null flags: a join, not a mute
   ['first-seen join, already server muted', { serverMute: null, serverDeaf: null }, { channelId: 'v1', serverMute: true, serverDeaf: true }, 'voiceChannelJoin'],
+  ['first-seen join, not muted', { serverMute: null, serverDeaf: null }, { channelId: 'v1' }, 'voiceChannelJoin'],
   // flags discord.js does not know yet are not a change
   ['same channel, flags unknown before', { channelId: 'v1', serverMute: null, serverDeaf: null }, { channelId: 'v1', serverMute: true, serverDeaf: false }, null],
   // a mute while not in a channel (a rejoin later shows it) is not logged
@@ -122,15 +131,18 @@ const TRANSITIONS = [
   ['mute in a deleted channel', { channelId: 'gone' }, { channelId: 'gone', serverMute: true }, null]
 ]
 
+const loggedBy = expected => [].concat(expected ?? [])
+
 for (const [name, before, after, expected] of TRANSITIONS) {
-  test(`voice: ${name} is logged ${expected ? `by ${expected} only` : 'by no file'}`, async () => {
+  test(`voice: ${name} is logged ${expected ? `by ${loggedBy(expected).join(' and ')} only` : 'by no file'}`, async () => {
     const guild = guildWith()
     const member = memberOf(user('u1'))
     const { run, send, findEntry } = allVoice()
     await run(state(guild, member, before), state(guild, member, after))
-    assert.deepEqual(send.sent.map(p => p.eventName), expected ? [expected] : [])
+    // the order the handlers finished in does not matter
+    assert.deepEqual(send.sent.map(p => p.eventName).sort(), loggedBy(expected).sort())
     // the audit log is read only for a server mute or deafen
-    assert.equal(findEntry.calls.length > 0, expected === 'voiceStateUpdate')
+    assert.equal(findEntry.calls.length > 0, loggedBy(expected).includes('voiceStateUpdate'))
   })
 }
 
@@ -139,8 +151,36 @@ test('voice: the classifier names every row as the table expects', () => {
   const member = memberOf(user('u1'))
   const kinds = { voiceChannelJoin: 'join', voiceChannelLeave: 'leave', voiceChannelSwitch: 'switch', voiceStateUpdate: 'state' }
   for (const [name, before, after, expected] of TRANSITIONS) {
-    assert.equal(voiceChange(state(guild, member, before), state(guild, member, after))?.kind ?? null, expected ? kinds[expected] : null, name)
+    const change = voiceChange(state(guild, member, before), state(guild, member, after))
+    assert.equal(change?.kind ?? null, expected ? kinds[loggedBy(expected)[0]] : null, name)
+    // a server mute or deafen is carried by any kind but a leave
+    const flagged = change ? change.mute !== null || change.deaf !== null : false
+    assert.equal(flagged, loggedBy(expected).includes('voiceStateUpdate'), name)
   }
+})
+
+test('voice: a move and a server mute in one update log the move and the mute, as eris did', async () => {
+  const guild = guildWith()
+  const member = memberOf(user('u1'))
+  const { run, send } = allVoice()
+  await run(state(guild, member, { channelId: 'v1', serverDeaf: true }), state(guild, member, { channelId: 'v2', serverMute: true }))
+  const byName = Object.fromEntries(send.sent.map(p => [p.eventName, p]))
+  assert.equal(byName.voiceChannelSwitch.embeds[0].description, '**nameu1** moved from <#v1> (General) to <#v2> (Gaming).')
+  // the mute is logged in the channel moved to
+  assert.deepEqual(fieldsOf(byName.voiceStateUpdate), {
+    Action: 'now mute, undeaf',
+    'Voice Channel': '<#v2> (Gaming)',
+    ID: '```ini\nUser = u1\nChannel = v2\nPerpetrator = mod```'
+  })
+})
+
+test('voice: a move with a server mute the audit log does not show logs only the move, as upstream did', async () => {
+  const guild = guildWith()
+  const member = memberOf(user('u1'))
+  const { run, send, findEntry } = allVoice({ findEntry: matching({ executor: user('mod'), changes: [{ key: 'nick', old: 'a', new: 'b' }] }) })
+  await run(state(guild, member, { channelId: 'v1' }), state(guild, member, { channelId: 'v2', serverMute: true }))
+  assert.deepEqual(send.sent.map(p => p.eventName), ['voiceChannelSwitch'])
+  assert.equal(findEntry.calls.length, 1)
 })
 
 test('voice: nothing is logged for a member that is not cached', async () => {
@@ -259,14 +299,17 @@ test('unmute, deafen and undeafen read as upstream wrote them', async () => {
     [{ serverMute: true }, {}, muteEntry('mute', false), 'unmute'],
     [{}, { serverDeaf: true }, muteEntry('deaf', true), 'now deaf'],
     [{ serverDeaf: true }, {}, muteEntry('deaf', false), 'undeaf'],
-    [{ serverMute: true }, {}, { executor: user('mod'), changes: [{ key: 'mute', old: true }] }, 'unmute'],
+    // Discord left out the new value: the old one says it was an unmute, not the mute moments before
+    [{ serverMute: true }, {}, [{ executor: user('other'), changes: [{ key: 'mute', old: false }] }, { executor: user('mod'), changes: [{ key: 'mute', old: true }] }], 'unmute'],
     [{}, { serverMute: true, serverDeaf: true }, { executor: user('mod'), changes: [{ key: 'mute', new: true }, { key: 'deaf', new: true }] }, 'now mute, now deaf']
   ]
-  for (const [before, after, entry, action] of rows) {
+  for (const [before, after, found, action] of rows) {
     const send = recorder()
-    await load('voiceStateUpdate').createHandler({ client: clientWith(settingsWith()), send, findEntry: entries(entry) })(
+    // an audit log holding these entries, newest first, filtered by the handler's own matching
+    await load('voiceStateUpdate').createHandler({ client: clientWith(settingsWith()), send, findEntry: matching(...[].concat(found)) })(
       state(guild, member, { channelId: 'v1', ...before }), state(guild, member, { channelId: 'v1', ...after }))
     assert.equal(fieldsOf(send.sent[0]).Action, action)
+    assert.equal(send.sent[0].embeds[0].footer.text, 'namemod', action)
   }
 })
 

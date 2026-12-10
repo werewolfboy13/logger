@@ -115,6 +115,30 @@ test('a real voice session: each change is logged by exactly one of the four voi
   assert.equal(fetches, 3)
 })
 
+test('a real move and server mute in one voice update: logged as the move and the mute, as eris did', async () => {
+  const { client, guild, settings } = setup()
+  // the member is in General, then one API call moves them to Gaming and server mutes them
+  client.actions.VoiceStateUpdate.handle({ guild_id: '100', user_id: '202', channel_id: '600', session_id: 's', mute: false, deaf: false, self_mute: false, self_deaf: false, self_video: false, suppress: false, member: rawMember('202') })
+  guild.fetchAuditLogs = async ({ type }) => {
+    assert.equal(type, AuditLogEvent.MemberUpdate)
+    return auditPage(guild, { action_type: AuditLogEvent.MemberUpdate, target_id: '202', user_id: '400', changes: [{ key: 'mute', old_value: false, new_value: true }] }, [rawUser('400')])
+  }
+  const send = recorder()
+  const fakeClient = { user: client.user, guildSettingsCache: { 100: settings } }
+  const handlers = ['voiceChannelJoin', 'voiceChannelLeave', 'voiceChannelSwitch', 'voiceStateUpdate']
+    .map(f => load(f).createHandler({ client: fakeClient, send, logger: fakeLogger() }))
+  const running = []
+  client.on(Events.VoiceStateUpdate, (oldState, newState) => {
+    for (const h of handlers) running.push(h(oldState, newState))
+  })
+  client.actions.VoiceStateUpdate.handle({ guild_id: '100', user_id: '202', channel_id: '601', session_id: 's', mute: true, deaf: false, self_mute: false, self_deaf: false, self_video: false, suppress: false, member: rawMember('202') })
+  await Promise.all(running)
+  assert.deepEqual(send.sent.map(p => p.eventName), ['voiceChannelSwitch', 'voiceStateUpdate'])
+  assert.equal(send.sent[0].embeds[0].description, '**name202** moved from <#600> (General) to <#601> (Gaming).')
+  assert.deepEqual(send.sent[1].embeds[0].fields.slice(0, 2), [{ name: 'Action', value: 'now mute' }, { name: 'Voice Channel', value: '<#601> (Gaming)' }])
+  assert.equal(send.sent[1].embeds[0].footer.text, 'name400')
+})
+
 test('real emoji events: added, renamed, roles changed, removed', async () => {
   const { client, guild } = setup()
   let entry = null
@@ -151,4 +175,41 @@ test('real emoji events: added, renamed, roles changed, removed', async () => {
   assert.equal(removed.embeds[0].fields[0].name, 'Removed emoji')
   assert.equal(removed.embeds[0].fields[0].value, 'Name = blobby\nManaged = No\nAnimated = No')
   assert.equal(removed.eventName, 'guildEmojisUpdate')
+})
+
+test('two renames of one emoji inside the audit wait: each is credited to the moderator who made it', async () => {
+  const { client, guild } = setup()
+  const blob = { id: '800', name: 'a', animated: false, managed: false, roles: [], require_colons: true, available: true }
+  client.actions.GuildEmojisUpdate.handle({ guild_id: '100', emojis: [blob] })
+  const t = Date.now()
+  guild.fetchAuditLogs = async ({ type }) => new GuildAuditLogs(guild, {
+    // newest first, as Discord lists them
+    audit_log_entries: [
+      { id: String(SnowflakeUtil.generate({ timestamp: t + 500 })), action_type: type, target_id: '800', user_id: '402', changes: [{ key: 'name', old_value: 'b', new_value: 'c' }] },
+      { id: String(SnowflakeUtil.generate({ timestamp: t })), action_type: type, target_id: '800', user_id: '401', changes: [{ key: 'name', old_value: 'a', new_value: 'b' }] }
+    ],
+    users: [rawUser('401'), rawUser('402')],
+    integrations: [],
+    webhooks: [],
+    guild_scheduled_events: [],
+    application_commands: [],
+    auto_moderation_rules: [],
+    threads: []
+  })
+  const send = recorder()
+  // The first rename's wait ends only after the second rename has patched the cached emoji.
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  const mod = load('emojiUpdate')
+  const h = mod.createHandler({ send, wait: () => gate, logger: fakeLogger() })
+  const running = []
+  client.on(mod.on, (...args) => running.push(h(...args)))
+  client.actions.GuildEmojisUpdate.handle({ guild_id: '100', emojis: [{ ...blob, name: 'b' }] })
+  client.actions.GuildEmojisUpdate.handle({ guild_id: '100', emojis: [{ ...blob, name: 'c' }] })
+  release()
+  await Promise.all(running)
+  assert.deepEqual(send.sent.map(p => [p.embeds[0].fields[0].value, p.embeds[0].author.name]), [
+    ['Name = b\nManaged = No\nAnimated = No\nName was = a', 'name401'],
+    ['Name = c\nManaged = No\nAnimated = No\nName was = b', 'name402']
+  ])
 })

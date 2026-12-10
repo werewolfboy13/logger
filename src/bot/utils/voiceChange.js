@@ -2,7 +2,8 @@ const { ChannelType } = require('discord.js')
 
 // Works out what one discord.js voiceStateUpdate(oldState, newState) was, the way eris split it into
 // voiceChannelJoin, voiceChannelLeave, voiceChannelSwitch and voiceStateUpdate. Each of the four voice
-// event files calls this and handles only its own kind, so one change is logged by one file at most.
+// event files calls this and logs only its own part of the change: the channel change by the join,
+// leave or switch file, a server mute or deafen by voiceStateUpdate. No part is logged by two files.
 //
 // Returns null for anything the bot does not log, or { kind, ... } where kind is one of:
 //   'join'    no channel before, one now
@@ -11,6 +12,12 @@ const { ChannelType } = require('discord.js')
 //   'state'   the same channel, and the server mute or server deafen changed (what upstream's
 //             voiceStateUpdate logged). Self mute, self deafen, streaming, video, suppress and
 //             requests to speak are not logged, as upstream did not log them.
+//
+// mute and deaf: the new server mute and server deafen when that flag changed, otherwise null. eris
+// checked the channel and these flags separately, so one update that moves a member and server mutes
+// them (an API call can do both) was a voiceChannelSwitch and a voiceStateUpdate. 'join', 'switch' and
+// 'state' carry them, and voiceStateUpdate logs them for those kinds. A 'leave' carries none: upstream's
+// voiceStateUpdate logged only a member who is in a channel.
 //
 // Like eris, a channel only counts when it is cached: a move out of a deleted channel is a join, and
 // leaving a deleted channel is not logged.
@@ -24,25 +31,22 @@ function voiceChange (oldState, newState) {
   const channel = newState.channelId ? channelOf(newState.guild, newState.channelId) : null
   const base = { guildId: newState.guild.id, userId: newState.id, member }
 
+  // A voice state seen for the first time has null flags, so only a real change between two known
+  // values counts.
+  const flags = {
+    mute: flipped(oldState.serverMute, newState.serverMute) ? newState.serverMute : null,
+    deaf: flipped(oldState.serverDeaf, newState.serverDeaf) ? newState.serverDeaf : null
+  }
+
   if (oldState.channelId !== newState.channelId) {
-    if (channel) return oldChannel ? { kind: 'switch', ...base, channel, oldChannel } : { kind: 'join', ...base, channel }
-    if (oldChannel) return { kind: 'leave', ...base, channel: oldChannel }
+    if (channel) return oldChannel ? { kind: 'switch', ...base, channel, oldChannel, ...flags } : { kind: 'join', ...base, channel, ...flags }
+    if (oldChannel) return { kind: 'leave', ...base, channel: oldChannel, mute: null, deaf: null }
     return null
   }
 
-  // Same channel (or none on both sides). A voice state seen for the first time has null flags, so
-  // only a real change between two known values counts.
-  if (!channel) return null
-  const muteChanged = flipped(oldState.serverMute, newState.serverMute)
-  const deafChanged = flipped(oldState.serverDeaf, newState.serverDeaf)
-  if (!muteChanged && !deafChanged) return null
-  return {
-    kind: 'state',
-    ...base,
-    channel,
-    mute: muteChanged ? newState.serverMute : null,
-    deaf: deafChanged ? newState.serverDeaf : null
-  }
+  // Same channel (or none on both sides).
+  if (!channel || (flags.mute === null && flags.deaf === null)) return null
+  return { kind: 'state', ...base, channel, ...flags }
 }
 
 function channelOf (guild, id) {

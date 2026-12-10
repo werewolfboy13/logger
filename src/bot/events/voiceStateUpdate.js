@@ -8,14 +8,15 @@ const { isIgnoredChannel } = require('../utils/logSettings')
 // How old (from the event) the audit entry may be, as upstream allowed.
 const MAX_AGE_MS = 3000
 
-// A member was server muted or deafened, or had that undone, in the channel they are in. discord.js
-// has one voiceStateUpdate event for every voice change; this file logs only these (see voiceChange).
+// A member was server muted or deafened, or had that undone, in the channel they are in, including in
+// the same update that moved them into it (as eris did; see voiceChange). discord.js has one
+// voiceStateUpdate event for every voice change; this file logs only these.
 // As upstream did, it is logged only when the audit log shows who did it: without an entry nothing is
 // logged.
 function createHandler ({ client, send, findEntry = findAuditEntry, now = Date.now, logger }) {
   return async (oldState, newState) => {
     const change = voiceChange(oldState, newState)
-    if (change?.kind !== 'state') return
+    if (!change || (change.mute === null && change.deaf === null)) return
     const since = now()
     const { guildId, userId, member, channel, mute, deaf } = change
     if (isIgnoredChannel(client.guildSettingsCache[guildId], channel.id, channel)) return
