@@ -1388,10 +1388,10 @@ test('credit: an overwrite removal is not credited to its only entry, which lack
   await load('channelUpdate').createHandler({ client: clientFor(client), ...deps(send, { now: () => T0 }) })(old, updated)
   assert.match(idOf(send.sent[0]), /Unknown/)
 })
-// The fallback is the newest entry that fits with a stale copy on the second look: not an older one seen
-// on the first look (402's, 2.5 s before the event, a removal of the same overwrite before it was
-// re-created), when the event's own (401) comes on the second.
-test('credit: a stale-copy removal is credited to the newest fitting entry on the second look, not an older one seen on the first', async () => {
+// The fallback is taken on the second look, from every entry that fits with a stale copy by then: not an
+// older one seen on the first look (402's, 2.5 s before the event, a removal of the same overwrite before
+// it was re-created), when the event's own (401), closer to the event, comes on the second.
+test('credit: a stale-copy removal is credited to a fitting entry that comes on the second look, not an older one seen on the first', async () => {
   const { client, guild } = setup([rawChannel({ permission_overwrites: [{ id: '500', type: 0, allow: stale, deny: '0' }] })])
   const { old, updated } = client.actions.ChannelUpdate.handle(rawChannel({ permission_overwrites: [] }))
   const [older, own] = [removalOf(T0 - 2500, '402', migrated), removalOf(T0 - 100, '401', migrated)]
@@ -1495,4 +1495,113 @@ test('credit: a channel change is credited to an entry that fits in full over a 
   const send = recorder()
   await load('channelUpdate').createHandler({ client: clientFor(client), ...deps(send, { now: () => T0 }) })(old, updated)
   assert.match(idOf(send.sent[0]), /User = 401/)
+})
+
+// review round 8
+
+// Of the entries that fit only with a stale copy, the one closest to the event is taken, not the newest
+// nor the oldest: the bot's copy of the Mods allow lacks Pin Messages, and 402 (2.5 s before the event),
+// 401 (the event's own) and 403 (1 s after) each deny Add Reactions with the same entry, listing the allow
+// unchanged as Discord has it (the others after someone reverted the deny).
+test('credit: of identical stale-copy change entries, the one closest to the event is credited', async () => {
+  const { client, guild, old, updated } = staleOverwrite()
+  const entries = [overwriteChange(T0 + 1000, '403', [migratedAllow, denied]), overwriteChange(T0 - 100, '401', [migratedAllow, denied]), overwriteChange(T0 - 2500, '402', [migratedAllow, denied])]
+  fakeAudit(guild, () => entries, [T0 + 10, T0 + 3010])
+  const send = recorder()
+  await load('channelUpdate').createHandler({ client: clientFor(client), ...deps(send, { now: () => T0 }) })(old, updated)
+  assert.match(idOf(send.sent[0]), /User = 401/)
+})
+// The same for removals: the overwrite's copy is stale, and each entry lists the allow with Pin Messages.
+test('credit: of identical stale-copy removal entries, the one closest to the event is credited', async () => {
+  const { client, guild } = setup([rawChannel({ permission_overwrites: [{ id: '500', type: 0, allow: stale, deny: '0' }] })])
+  const { old, updated } = client.actions.ChannelUpdate.handle(rawChannel({ permission_overwrites: [] }))
+  const entries = [removalOf(T0 + 1000, '403', migrated), removalOf(T0 - 100, '401', migrated), removalOf(T0 - 2500, '402', migrated)]
+  fakeAudit(guild, () => entries, [T0 + 10, T0 + 3010])
+  const send = recorder()
+  await load('channelUpdate').createHandler({ client: clientFor(client), ...deps(send, { now: () => T0 }) })(old, updated)
+  assert.match(idOf(send.sent[0]), /User = 401/)
+})
+// A (401) denies Add Reactions on the Mods overwrite whose allow the bot has stale; Discord lists the
+// allow unchanged, so A's entry fits only as a fallback, and it is in the page on the first look. C (403)
+// reverts the deny and B (402) denies it again, with an entry identical to A's: A's, closer to the event,
+// is credited, not B's, which is newer.
+test('credit: a stale-copy change whose entry is on the first look is not credited to a later identical entry', async () => {
+  const { client, guild, old, updated } = staleOverwrite()
+  const a = overwriteChange(T0 - 100, '401', [migratedAllow, denied])
+  const c = overwriteChange(T0 + 500, '403', [migratedAllow, { key: 'deny', old_value: String(P.AddReactions), new_value: '0' }])
+  const b = overwriteChange(T0 + 1000, '402', [migratedAllow, denied])
+  fakeAudit(guild, clock => clock >= T0 + 2000 ? [b, c, a] : [a], [T0 + 10, T0 + 3010])
+  const send = recorder()
+  await load('channelUpdate').createHandler({ client: clientFor(client), ...deps(send, { now: () => T0 }) })(old, updated)
+  assert.match(idOf(send.sent[0]), /User = 401/)
+})
+// Across types too: in one save A (401) denies Add Reactions on the Mods overwrite and removes the
+// @everyone one, both copies stale; A's removal entry comes (a fallback), A's change entry never does. B
+// (402) later redoes the deny, with an entry that is also a fallback: A's removal, closer to the event, is
+// credited, though B's is newer and of the type looked up first.
+test('credit: of stale-copy fallbacks of two types, the one closest to the event is credited', async () => {
+  const everyone = { id: '100', type: '0', role_name: '@everyone' }
+  const { client, guild } = setup([rawChannel({ permission_overwrites: [{ id: '500', type: 0, allow: stale, deny: '0' }, { id: '100', type: 0, allow: stale, deny: '0' }] })])
+  const { old, updated } = client.actions.ChannelUpdate.handle(rawChannel({ permission_overwrites: [{ id: '500', type: 0, allow: migrated, deny: String(P.AddReactions) }] }))
+  const a = { ...removalOf(T0 - 100, '401', migrated), options: everyone, changes: [{ key: 'id', old_value: '100' }, { key: 'type', old_value: 0 }, { key: 'allow', old_value: migrated }, { key: 'deny', old_value: '0' }] }
+  const b = overwriteChange(T0 + 1000, '402', [migratedAllow, denied])
+  const types = countedAudit(guild, () => [b, a], [T0 + 10, T0 + 10, T0 + 3010, T0 + 3010])
+  const send = recorder()
+  await load('channelUpdate').createHandler({ client: clientFor(client), ...deps(send, { now: () => T0 }) })(old, updated)
+  assert.deepEqual(types, [AuditLogEvent.ChannelOverwriteUpdate, AuditLogEvent.ChannelOverwriteDelete, AuditLogEvent.ChannelOverwriteUpdate, AuditLogEvent.ChannelOverwriteDelete])
+  assert.match(idOf(send.sent[0]), /User = 401/)
+})
+
+// A side listed with the value it has now as the old value, but another as the new one, is not a no-op:
+// an entry that turns the (stale) allow back and denies Add Reactions does not fit, even as a fallback.
+test('credit: an overwrite change entry whose allow ends at another value does not fit, even as a fallback', async () => {
+  const { client, guild, old, updated } = staleOverwrite()
+  fakeAudit(guild, () => [overwriteChange(T0 - 100, '401', [{ key: 'allow', old_value: migrated, new_value: stale }, denied])], [T0 + 10, T0 + 3010])
+  const send = recorder()
+  await load('channelUpdate').createHandler({ client: clientFor(client), ...deps(send, { now: () => T0 }) })(old, updated)
+  assert.match(idOf(send.sent[0]), /Unknown/)
+})
+
+// The update that first carries the widget settings, with a widget channel set (651): the channel is held
+// by its new value, so the entry turning the widget on and setting 651 is credited, and a later one that
+// turns it on and sets 652 is not.
+test('server: the first widget update with a channel is credited to its entry that sets that channel, not one that sets another', async () => {
+  const { client, guild } = setup()
+  const [oldGuild, newGuild] = widgetOnAfterStart(client, { widget_channel_id: '651' })
+  assert.equal(oldGuild.widgetChannelId, null)
+  const a = entryOf(T0 - 100, '401', AuditLogEvent.GuildUpdate, '100', [{ key: 'widget_enabled', old_value: false, new_value: true }, { key: 'widget_channel_id', new_value: '651' }])
+  const b = entryOf(T0 + 1500, '402', AuditLogEvent.GuildUpdate, '100', [{ key: 'widget_enabled', old_value: false, new_value: true }, { key: 'widget_channel_id', old_value: '651', new_value: '652' }])
+  for (const visible of [() => [a], clock => clock >= T0 + 2000 ? [b, a] : []]) {
+    fakeAudit(guild, visible, [T0 + 10, T0 + 3010])
+    const send = recorder()
+    await load('guildUpdate').createHandler(deps(send, { now: () => T0 }))(oldGuild, newGuild)
+    assert.equal(send.sent[0]?.embeds[0].author.name, 'name401')
+  }
+})
+
+// Every colour's old value is compared, under colors: A (401) sets the main colour and a third one; C
+// reverts only the main colour, and B (402) sets it again, listing the third colour as already set.
+const colors3 = (primary, secondary, tertiary) => ({ primary_color: primary, secondary_color: secondary, tertiary_color: tertiary })
+test('credit: a colour change with a third colour is not credited to a later change listing that colour as already set', async () => {
+  const { client, guild } = setup()
+  client.actions.GuildRoleUpdate.handle({ guild_id: '100', role: rawRole('500', 'Mods', { color: 255, colors: colors3(255, 0x0000ff, null) }) })
+  const [oldRole, role] = emitted(client, Events.GuildRoleUpdate, () => client.actions.GuildRoleUpdate.handle({ guild_id: '100', role: rawRole('500', 'Mods', { color: 0xff0000, colors: colors3(0xff0000, 0x0000ff, 0x00ff00) }) }))
+  const a = entryOf(T0 - 100, '401', AuditLogEvent.RoleUpdate, '500', [{ key: 'colors', old_value: colors3(255, 0x0000ff, null), new_value: colors3(0xff0000, 0x0000ff, 0x00ff00) }])
+  const b = entryOf(T0 + 1500, '402', AuditLogEvent.RoleUpdate, '500', [{ key: 'colors', old_value: colors3(255, 0x0000ff, 0x00ff00), new_value: colors3(0xff0000, 0x0000ff, 0x00ff00) }])
+  fakeAudit(guild, clock => clock >= T0 + 2000 ? [b, a] : [], [T0 + 10, T0 + 3010])
+  const send = recorder()
+  await load('guildRoleUpdate').createHandler(deps(send, { now: () => T0 }))(oldRole, role)
+  assert.match(idOf(send.sent[0]), /Perpetrator = 401/)
+})
+// ...and the main colour's, in an entry with colors and no color key: A sets red, C green, B red again.
+test('credit: a main colour change logged under colors only is not credited to a later change from another colour', async () => {
+  const { client, guild } = setup()
+  client.actions.GuildRoleUpdate.handle({ guild_id: '100', role: rawRole('500', 'Mods', { color: 255, colors: colors(255) }) })
+  const [oldRole, role] = emitted(client, Events.GuildRoleUpdate, () => client.actions.GuildRoleUpdate.handle({ guild_id: '100', role: rawRole('500', 'Mods', { color: 0xff0000, colors: colors(0xff0000) }) }))
+  const a = entryOf(T0 - 100, '401', AuditLogEvent.RoleUpdate, '500', [{ key: 'colors', old_value: colors(255), new_value: colors(0xff0000) }])
+  const b = entryOf(T0 + 1500, '402', AuditLogEvent.RoleUpdate, '500', [{ key: 'colors', old_value: colors(0x00ff00), new_value: colors(0xff0000) }])
+  fakeAudit(guild, clock => clock >= T0 + 2000 ? [b, a] : [], [T0 + 10, T0 + 3010])
+  const send = recorder()
+  await load('guildRoleUpdate').createHandler(deps(send, { now: () => T0 }))(oldRole, role)
+  assert.match(idOf(send.sent[0]), /Perpetrator = 401/)
 })
