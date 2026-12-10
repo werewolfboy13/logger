@@ -2,7 +2,7 @@
 // and no network: pins the shapes the hand-made fakes in changeEvents.test.js assume.
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const { Client, ClientUser, Events, PermissionFlagsBits: P, GuildAuditLogs, AuditLogEvent, SnowflakeUtil } = require('discord.js')
+const { Client, ClientUser, Events, PermissionFlagsBits: P, GuildAuditLogs, AuditLogEvent, SnowflakeUtil, HTTPError } = require('discord.js')
 const { fakeLogger } = require('./helpers')
 const { findAuditEntry } = require('../src/bot/utils/auditLog')
 
@@ -1690,19 +1690,42 @@ test('credit: of stale-copy fallbacks of two types, the closest is credited when
 
 // review round 10
 
-// A fake GET /audit-logs like fakeAudit, that throws (a Discord error) on the fetches fails(clock, type)
-// picks.
-function failingAudit (guild, visibleAt, clocks, fails) {
+// Errors as discord.js raises them. A 5xx, after @discordjs/rest's retries, is an HTTPError with a
+// status and no code. A body discord.js cannot build into a GuildAuditLogs is a plain TypeError, with
+// neither (made here by building one from a body that has only audit_log_entries, so it is the error
+// discord.js really throws).
+const http500 = () => new HTTPError(500, 'Internal Server Error', 'GET', 'https://discord.com/api/v10/guilds/100/audit-logs', {})
+const unreadablePage = guild => {
+  let page
+  try { page = new GuildAuditLogs(guild, { audit_log_entries: [] }) } catch (e) { return e }
+  throw new Error(`the page was built: ${page}`)
+}
+// A fake GET /audit-logs like fakeAudit, that throws error(guild) (by default an HTTPError 500) on the
+// fetches fails(clock, type) picks.
+function failingAudit (guild, visibleAt, clocks, fails, error = http500) {
   guild.fetchAuditLogs = async ({ type, limit = 50 } = {}) => {
     const clock = clocks.shift()
-    if (fails(clock, type)) throw Object.assign(new Error('Internal Server Error'), { code: 500 })
+    if (fails(clock, type)) throw error(guild)
     return pageOf(guild, visibleAt(clock).filter(e => type === undefined || e.action_type === type).slice(0, limit))
   }
 }
-// The second look fails in one of two ways: Discord fails the fetch, or the bot loses View Audit Log
-// during the wait (so the fetch is not made).
+test('the simulated Discord errors have the shapes discord.js raises', () => {
+  const { guild } = setup()
+  const e = http500()
+  assert.ok(e instanceof HTTPError)
+  assert.equal(e.status, 500)
+  assert.equal(e.code, undefined)
+  const t = unreadablePage(guild)
+  assert.equal(t.constructor, TypeError)
+  assert.equal(t.code, undefined)
+  assert.equal(t.status, undefined)
+})
+// The second look fails in one of three ways: Discord fails the fetch (an HTTPError 500), the page
+// cannot be read (a TypeError), or the bot loses View Audit Log during the wait (so the fetch is not
+// made).
 const secondLookFails = {
   throw: (guild, visibleAt) => { failingAudit(guild, visibleAt, [T0 + 10, T0 + 3010], clock => clock > T0 + 2000); return {} },
+  typeError: (guild, visibleAt) => { failingAudit(guild, visibleAt, [T0 + 10, T0 + 3010], clock => clock > T0 + 2000, unreadablePage); return {} },
   perm: (guild, visibleAt, client) => {
     fakeAudit(guild, visibleAt, [T0 + 10, T0 + 3010])
     return { wait: async () => { client.actions.GuildRoleUpdate.handle({ guild_id: '100', role: rawRole('100', '@everyone', { position: 0, permissions: '0' }) }) } }
@@ -1725,7 +1748,7 @@ for (const fail of Object.keys(secondLookFails)) {
       const logger = fakeLogger()
       await load('channelUpdate').createHandler({ client: clientFor(client), ...deps(send, { now: () => T0, logger, ...extra }) })(old, updated)
       assert.match(idOf(send.sent[0]), failing ? /Unknown/ : /User = 401/)
-      assert.equal(logger.calls.warn.length, failing && fail === 'throw' ? 1 : 0)
+      assert.equal(logger.calls.warn.length, failing && fail !== 'perm' ? 1 : 0)
     }
   })
 }
@@ -1754,6 +1777,7 @@ for (const [label, fails, credit] of [
   ['the changes fetch on the second look fails', (clock, type) => clock > T0 + 2000 && type === AuditLogEvent.ChannelOverwriteUpdate, /Unknown/],
   ['the removals fetch on the second look fails', (clock, type) => clock > T0 + 2000 && type === AuditLogEvent.ChannelOverwriteDelete, /Unknown/],
   ['both fetches on the first look fail', clock => clock < T0 + 2000, /User = 401/],
+  ['the removals fetch on the first look fails', (clock, type) => clock < T0 + 2000 && type === AuditLogEvent.ChannelOverwriteDelete, /User = 401/],
   ['no fetch fails', () => false, /User = 401/]
 ]) {
   test(`credit: a stale-copy fallback of two types looked up, when ${label}`, async () => {
@@ -1765,6 +1789,27 @@ for (const [label, fails, credit] of [
     assert.match(idOf(send.sent[0]), credit)
   })
 }
+// review round 11
+// The gate holds for a fallback first seen on the failing second look, not only one kept from the first:
+// in one save A (401) denies Add Reactions on Mods, whose allow the bot has stale (A's entry lists the
+// allow unchanged: a fallback), and removes the @everyone overwrite (the bot's copy is exact). A's
+// entries are written late, during the wait, and the removals fetch fails on the second look. The
+// changes page on that look holds A's fallback, but the bot cannot see whether a removal entry that fits
+// in full came: Unknown, the author's own fallback given up as above.
+test('credit: a stale-copy change first seen on the second look is not taken when the removals fetch fails on that look', async () => {
+  const { client, guild } = setup([rawChannel({ permission_overwrites: [{ id: '500', type: 0, allow: stale, deny: '0' }, { id: '100', type: 0, allow: String(P.ViewChannel), deny: '0' }] })])
+  const { old, updated } = client.actions.ChannelUpdate.handle(rawChannel({ permission_overwrites: [{ id: '500', type: 0, allow: migrated, deny: String(P.AddReactions) }] }))
+  const change = overwriteChange(T0 - 100, '401', [migratedAllow, denied])
+  const removal = { ...removalOf(T0 - 100, '401', String(P.ViewChannel)), options: { id: '100', type: '0', role_name: '@everyone' }, changes: [{ key: 'id', old_value: '100' }, { key: 'type', old_value: 0 }, { key: 'allow', old_value: String(P.ViewChannel) }, { key: 'deny', old_value: '0' }] }
+  for (const failing of [false, true]) {
+    const clocks = [T0 + 10, T0 + 10, T0 + 3010, T0 + 3010]
+    failingAudit(guild, clock => clock >= T0 + 2000 ? [change, removal] : [], clocks, (clock, type) => failing && clock > T0 + 2000 && type === AuditLogEvent.ChannelOverwriteDelete)
+    const send = recorder()
+    await load('channelUpdate').createHandler({ client: clientFor(client), ...deps(send, { now: () => T0 }) })(old, updated)
+    assert.match(idOf(send.sent[0]), failing ? /Unknown/ : /User = 401/, `failing ${failing}`)
+    assert.equal(clocks.length, 0, 'both types fetched on both looks')
+  }
+})
 // The removal twin of the round 9 burst test: A's (401) stale-copy removal is in the page on the first
 // look, and a bot's (900) 50 removals of the @everyone overwrite on other channels push it off by the
 // second. A is still credited.

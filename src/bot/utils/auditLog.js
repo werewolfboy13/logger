@@ -13,7 +13,8 @@ const { AuditLogEvent, PermissionFlagsBits } = require('discord.js')
 //             not push this one out; it is one request either way)
 //   matches   optional (entry) => boolean, a further filter
 //   onFail    optional () => void, called when the log was not read: the bot may not read it, or
-//             Discord failed. It is not called when the log was read and no entry fits.
+//             Discord failed. It is not called when the log was read and no entry fits. It must
+//             not throw: findAuditEntry does not catch it, so a throw would reject the lookup.
 //
 // Resolves to the entry, or null when there is none, or when the bot may not read the audit log or
 // Discord fails (onFail tells these apart). Each event decides what to log without one.
