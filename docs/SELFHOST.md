@@ -18,11 +18,11 @@ You need Docker Engine 25 or newer with the Compose plugin (`docker version`,
 csh, tcsh or fish. On Windows, use WSL or Git Bash: PowerShell can't pass the binary database dumps
 through `<`, and Windows PowerShell 5.1's `>` corrupts them.
 
-1. Make a folder on your main disk (not a USB drive formatted exFAT or FAT32: see Backups) and
-   download the two files:
+1. Make a folder in your home folder on the main disk (not on a USB drive formatted exFAT or FAT32,
+   or a network share: see Backups) and download the two files:
 
    ```bash
-   mkdir logger && cd logger
+   mkdir ~/logger && cd ~/logger
    curl -fsSLO https://raw.githubusercontent.com/werewolfboy13/logger/development/compose.yaml
    curl -fsSL -o .env https://raw.githubusercontent.com/werewolfboy13/logger/development/env.example
    chmod 600 .env
@@ -113,8 +113,10 @@ through `<`, and Windows PowerShell 5.1's `>` corrupts them.
 
 ## Building from source
 
+Clone into your home folder on the main disk, for the same reasons as in step 1 of the quick start:
+
 ```bash
-git clone https://github.com/werewolfboy13/logger && cd logger
+cd ~ && git clone https://github.com/werewolfboy13/logger && cd logger
 cp env.example .env && chmod 600 .env
 ```
 
@@ -185,17 +187,30 @@ one of them fails this way: run it again. A run you interrupt (Ctrl-C, a closed 
 a temporary `logger-*.dump.part.*` file behind: delete it. The `.dump` files made by this guide's
 commands are complete, checked backups.
 
-Run the backup in the logger folder. Its final step needs a disk that supports hard links, as normal
-Linux, macOS and Windows (NTFS) disks do. USB drives formatted exFAT or FAT32, and some network
-shares, don't (and can't keep files readable only by you either). On such a drive the backup fails
-with `ln: logger-….dump: Operation not supported`, then `Backup failed, nothing kept`.
+Run the backup in the logger folder, kept in your home folder on the main disk. Its final step needs
+a disk that supports hard links, as normal Linux, macOS and Windows (NTFS) disks do. USB drives
+formatted exFAT or FAT32, and some network shares, don't. On such a drive the backup stops with an
+`ln` error (`Operation not supported` on macOS, `failed to create hard link … Operation not
+permitted` on Linux, WSL and Git Bash), then prints `Backup failed, nothing kept`. These drives, and
+many network shares, also can't keep files readable only by you, so `.env` and the backups there may
+be readable by other users even when a backup succeeds.
 
-If the logger folder is on such a drive, move the whole folder, with its hidden `.env`, to the main
-disk, then run `chmod 600 .env` in the moved folder, and the same for each `.dump` file you moved
-with it, by name (those drives don't keep that setting). The
-database is in a Docker volume, not in the folder, and `compose.yaml` names the project, so the moved
-folder runs the same stack, even while it is running. Use only the moved folder from then on. Back up
-there, and copy the `.dump` file to the drive if you want a copy on it.
+If the logger folder is on such a drive or share, move the whole folder, with its hidden `.env`, to
+your home folder, then make the secrets private again (those drives don't keep that setting). Put the
+folder's current path in the first line, and add the name of each `.dump` file you moved to the last
+one:
+
+```bash
+mv /path/to/logger ~/
+cd ~/logger
+chmod 600 .env
+```
+
+Delete any leftover `.part` file. If you copied the folder instead (a file manager does that between
+drives), delete the old folder from the drive: its `.env` holds your secrets. The database is in a
+Docker volume, not in the folder, and `compose.yaml` names the project, so the moved folder runs the
+same stack, even while it is running. Use only the moved folder from then on. Back up there, and copy
+the `.dump` file to the drive if you want a copy on it.
 
 Keep a copy of `AES_KEY` with the backups: the stored messages in them can't be read without it.
 
