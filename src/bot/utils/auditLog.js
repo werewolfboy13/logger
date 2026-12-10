@@ -43,14 +43,21 @@ function changeOf (entry, key) {
 
 // Whether an entry's changes fit a change the bot saw. fits maps each audit-log key that changed to a
 // test of a new value ((value) => boolean, against the setting as copied at the event). The entry fits
-// when it has one of those keys (or anyKey: a change with no audit-log key, which any entry may be),
-// and no change it has for one of those keys sets a different value. So of two people who changed the
-// same setting moments apart, each is credited only with their own value. discord.js leaves `new` out
-// when Discord sends no new value (a cleared topic or icon); such a change counts by its key alone.
-function changesFit (entry, fits, anyKey = false) {
-  const shared = (entry.changes ?? []).filter(c => fits.has(c.key))
-  if (!anyKey && !shared.length) return false
-  return shared.every(c => !('new' in c) || fits.get(c.key)(c.new))
+// when it has one of those keys, and no change it has for one of those keys sets a different value. So
+// of two people who changed the same setting moments apart, each is credited only with their own value.
+// discord.js leaves `new` out when Discord sends no new value (a value cleared, such as a topic or an
+// icon removed); fits reads a missing value as cleared, so a later clear does not fit an earlier set.
+//
+// anyKey: a change with no audit-log key (a role's emoji, a server's features) was seen too, so an
+// entry with none of the keys may still be this one. Such an entry must not change a setting that did
+// not change here: unchanged maps the audit-log keys of those settings to a test of whether a change
+// of that key alters the setting ((change) => boolean; by default any change of the key does). An
+// entry for this event cannot have changed a setting the event shows as unchanged.
+function changesFit (entry, fits, anyKey = false, unchanged = new Map()) {
+  const changes = entry.changes ?? []
+  const shared = changes.filter(c => fits.has(c.key))
+  if (!shared.length) return anyKey && !changes.some(c => unchanged.has(c.key) && (unchanged.get(c.key)?.(c) ?? true))
+  return shared.every(c => fits.get(c.key)(c.new))
 }
 
 module.exports = { findAuditEntry, changeOf, changesFit, AuditLogEvent }

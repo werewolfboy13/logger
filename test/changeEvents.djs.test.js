@@ -13,7 +13,7 @@ const rawRole = (id, name, extra = {}) => ({ id, name, permissions: '0', positio
 const rawUser = (id, extra = {}) => ({ id, username: `name${id}`, discriminator: '0', global_name: null, avatar: null, ...extra })
 const rawChannel = (extra = {}) => ({ id: '600', type: 0, guild_id: '100', name: 'general', position: 3, topic: null, nsfw: false, rate_limit_per_user: 0, permission_overwrites: [], ...extra })
 
-function setup () {
+function setup (channels = [rawChannel({ permission_overwrites: [{ id: '500', type: 0, allow: String(P.ViewChannel | P.SendMessages), deny: '0' }] })]) {
   const client = new Client({ intents: [] })
   client.user = new ClientUser(client, rawUser('300', { bot: true }))
   const guild = client.guilds._add({
@@ -25,7 +25,7 @@ function setup () {
     emojis: [],
     afk_timeout: 300,
     verification_level: 1,
-    channels: [rawChannel({ permission_overwrites: [{ id: '500', type: 0, allow: String(P.ViewChannel | P.SendMessages), deny: '0' }] })],
+    channels,
     roles: [
       rawRole('100', '@everyone', { position: 0, permissions: String(P.ViewAuditLog) }),
       rawRole('500', 'Mods', { color: 255 })
@@ -311,7 +311,7 @@ test('credit: a server rename is credited to its author, not to a later rename s
   assert.equal(send.sent[0].embeds[0].author.name, 'name401')
 })
 
-test('credit: an entry Discord sent without a new value (a cleared topic or icon) is matched by its key', async () => {
+test('credit: an entry Discord sent without a new value (a cleared topic or icon) is read as clearing it', async () => {
   const { client, guild } = setup()
   client.actions.ChannelUpdate.handle(rawChannel({ topic: 'hello', permission_overwrites: [{ id: '500', type: 0, allow: String(P.ViewChannel | P.SendMessages), deny: '0' }] }))
   const { old, updated } = client.actions.ChannelUpdate.handle(rawChannel({ topic: null, permission_overwrites: [{ id: '500', type: 0, allow: String(P.ViewChannel | P.SendMessages), deny: '0' }] }))
@@ -363,4 +363,168 @@ test('server: a rename on a server whose widget was already on shows only the na
   const send = recorder()
   await load('guildUpdate').createHandler(deps(send))(oldGuild, newGuild)
   assert.deepEqual(Object.keys(fieldsOf(send.sent[0])), ['Name'])
+})
+
+// A (401) sets a value and Discord writes A's entry late; B (402) clears it 1 s later. Discord leaves out
+// new_value for a value reset to null, so B's entry has only old_value. It is read as a clear, so it does
+// not fit A's change: the log is A's.
+test('credit: a topic or role icon set by A is not credited to B, who cleared it a moment later', async () => {
+  const { client, guild } = setup()
+  const { old, updated } = client.actions.ChannelUpdate.handle(rawChannel({ topic: 'rules', permission_overwrites: [{ id: '500', type: 0, allow: String(P.ViewChannel | P.SendMessages), deny: '0' }] }))
+  const pages = [
+    pageOf(guild, []),
+    pageOf(guild, [
+      { at: T0 + 1000, user_id: '402', action_type: AuditLogEvent.ChannelUpdate, target_id: '600', changes: [{ key: 'topic', old_value: 'rules' }] },
+      { at: T0 - 100, user_id: '401', action_type: AuditLogEvent.ChannelUpdate, target_id: '600', changes: [{ key: 'topic', new_value: 'rules' }] }
+    ])
+  ]
+  guild.fetchAuditLogs = async () => pages.shift()
+  const send = recorder()
+  await load('channelUpdate').createHandler({ client: clientFor(client), ...deps(send, { now: () => T0 }) })(old, updated)
+  assert.equal(fieldsOf(send.sent[0]).Topic, 'Now: `rules`\nWas: `<no topic set>`')
+  assert.match(idOf(send.sent[0]), /User = 401/)
+
+  const [oldRole, role] = emitted(client, Events.GuildRoleUpdate, () => client.actions.GuildRoleUpdate.handle({ guild_id: '100', role: rawRole('500', 'Mods', { color: 255, icon: 'abc' }) }))
+  const rolePages = [
+    pageOf(guild, []),
+    pageOf(guild, [
+      { at: T0 + 1000, user_id: '402', action_type: AuditLogEvent.RoleUpdate, target_id: '500', changes: [{ key: 'icon_hash', old_value: 'abc' }] },
+      { at: T0 - 100, user_id: '401', action_type: AuditLogEvent.RoleUpdate, target_id: '500', changes: [{ key: 'icon_hash', new_value: 'abc' }] }
+    ])
+  ]
+  guild.fetchAuditLogs = async () => rolePages.shift()
+  await load('guildRoleUpdate').createHandler(deps(send, { now: () => T0 }))(oldRole, role)
+  assert.equal(fieldsOf(send.sent[1]).Icon, 'Now: abc\nWas: None')
+  assert.match(idOf(send.sent[1]), /Perpetrator = 401/)
+})
+
+// The same for an overwrite: an allow or deny Discord sent without a new value is read as none ('0').
+test('credit: an overwrite change by A is not credited to B, whose entry clears the deny without a new value', async () => {
+  const { client, guild } = setup()
+  const { old, updated } = client.actions.ChannelUpdate.handle(rawChannel({ permission_overwrites: [{ id: '500', type: 0, allow: String(P.ViewChannel), deny: String(P.SendMessages) }] }))
+  const pages = [
+    pageOf(guild, []),
+    pageOf(guild, [
+      { at: T0 + 1000, user_id: '402', action_type: AuditLogEvent.ChannelOverwriteUpdate, target_id: '600', options: { id: '500', type: '0', role_name: 'Mods' }, changes: [{ key: 'deny', old_value: String(P.SendMessages) }] },
+      { at: T0 - 100, user_id: '401', action_type: AuditLogEvent.ChannelOverwriteUpdate, target_id: '600', options: { id: '500', type: '0', role_name: 'Mods' }, changes: [{ key: 'allow', old_value: String(P.ViewChannel | P.SendMessages), new_value: String(P.ViewChannel) }, { key: 'deny', old_value: '0', new_value: String(P.SendMessages) }] }
+    ])
+  ]
+  guild.fetchAuditLogs = async () => pages.shift()
+  const send = recorder()
+  await load('channelUpdate').createHandler({ client: clientFor(client), ...deps(send, { now: () => T0 }) })(old, updated)
+  assert.match(idOf(send.sent[0]), /User = 401/)
+})
+
+// A change with no audit-log key (a role's emoji, the server's features) may match an entry with none
+// of the changed keys, but not one that changes a setting this event shows as unchanged.
+test('credit: a role emoji change is not credited to a later rename of the role by someone else', async () => {
+  const { client, guild } = setup()
+  const [oldRole, role] = emitted(client, Events.GuildRoleUpdate, () => client.actions.GuildRoleUpdate.handle({ guild_id: '100', role: rawRole('500', 'Mods', { color: 255, unicode_emoji: '🔥' }) }))
+  const pages = [
+    pageOf(guild, []),
+    pageOf(guild, [{ at: T0 + 1500, user_id: '402', action_type: AuditLogEvent.RoleUpdate, target_id: '500', changes: [{ key: 'name', old_value: 'Mods', new_value: 'Moderators' }] }])
+  ]
+  guild.fetchAuditLogs = async () => pages.shift()
+  const send = recorder()
+  await load('guildRoleUpdate').createHandler(deps(send, { now: () => T0 }))(oldRole, role)
+  assert.equal(fieldsOf(send.sent[0])['Unicode Emoji'], 'Now: 🔥\nWas: None')
+  assert.match(idOf(send.sent[0]), /Perpetrator = Unknown/)
+})
+
+test('credit: a features change Discord made itself is not credited to an unrelated server rename', async () => {
+  const { client, guild } = setup()
+  const [oldGuild, newGuild] = emitted(client, Events.GuildUpdate, () => client.actions.GuildUpdate.handle({ id: '100', features: ['ANIMATED_ICON', 'INVITE_SPLASH'] }))
+  const pages = [
+    pageOf(guild, []),
+    pageOf(guild, [{ at: T0 + 1000, user_id: '402', action_type: AuditLogEvent.GuildUpdate, target_id: '100', changes: [{ key: 'name', old_value: 'G', new_value: 'Other' }] }])
+  ]
+  guild.fetchAuditLogs = async () => pages.shift()
+  const send = recorder()
+  await load('guildUpdate').createHandler(deps(send, { now: () => T0 }))(oldGuild, newGuild)
+  assert.equal(send.sent.length, 0, 'no entry for the features change, so nothing is logged (as upstream)')
+})
+
+// A removes the overwrite, someone re-adds it with nothing set, and C removes it again within the window:
+// C's entry has the allow and deny C removed, not those A removed.
+test('credit: an overwrite removal is not credited to a later removal of the same overwrite', async () => {
+  const { client, guild } = setup()
+  const { old, updated } = client.actions.ChannelUpdate.handle(rawChannel({ permission_overwrites: [] }))
+  const opts = { id: '500', type: '0', role_name: 'Mods' }
+  const pages = [
+    pageOf(guild, []),
+    pageOf(guild, [
+      { at: T0 + 2000, user_id: '402', action_type: AuditLogEvent.ChannelOverwriteDelete, target_id: '600', options: opts, changes: [{ key: 'id', old_value: '500' }, { key: 'type', old_value: 0 }, { key: 'allow', old_value: '0' }, { key: 'deny', old_value: '0' }] },
+      { at: T0 - 100, user_id: '401', action_type: AuditLogEvent.ChannelOverwriteDelete, target_id: '600', options: opts, changes: [{ key: 'id', old_value: '500' }, { key: 'type', old_value: 0 }, { key: 'allow', old_value: String(P.ViewChannel | P.SendMessages) }, { key: 'deny', old_value: '0' }] }
+    ])
+  ]
+  guild.fetchAuditLogs = async () => pages.shift()
+  const send = recorder()
+  await load('channelUpdate').createHandler({ client: clientFor(client), ...deps(send, { now: () => T0 }) })(old, updated)
+  assert.equal(fieldsOf(send.sent[0])['Overwrite Removed'], 'For: role Mods')
+  assert.match(idOf(send.sent[0]), /User = 401/)
+})
+
+// Deleting a role makes Discord update every channel with an overwrite for it, sometimes before the role
+// delete. Each update looks once; by the second look the role is gone, nothing is left to log, and it
+// does not look again.
+test('channel updates for a deleted role\'s overwrites that arrive before the role delete look up once each', async () => {
+  const N = 3
+  const channels = Array.from({ length: N }, (_, i) => rawChannel({ id: String(600 + i), name: `c${i}`, permission_overwrites: [{ id: '500', type: 0, allow: String(P.ViewChannel), deny: '0' }] }))
+  const { client, guild } = setup(channels)
+  let fetches = 0
+  guild.fetchAuditLogs = async () => { fetches++; return pageOf(guild, []) }
+  const send = recorder()
+  // every handler is in its wait before the second look, then the role delete arrives
+  let waiting = 0
+  let release
+  const allWaiting = new Promise(resolve => { release = resolve })
+  const wait = async () => {
+    if (++waiting === N) {
+      client.actions.GuildRoleDelete.handle({ guild_id: '100', role_id: '500' })
+      release()
+    }
+    await allWaiting
+  }
+  const handle = load('channelUpdate').createHandler({ client: clientFor(client), ...deps(send, { wait }) })
+  await Promise.all(channels.map(c => {
+    const { old, updated } = client.actions.ChannelUpdate.handle({ ...c, permission_overwrites: [] })
+    return handle(old, updated)
+  }))
+  assert.equal(waiting, N, 'each looked once and waited')
+  assert.equal(fetches, N, 'and did not look again')
+  assert.equal(send.sent.length, 0)
+})
+
+// discord-api-types has only `color`, but Discord may log a colour edit from the current client under
+// `colors` ({ primary_color, secondary_color, tertiary_color }). Either is matched by the main colour.
+test('a role colour edit logged under colors is matched by its primary colour', async () => {
+  const colors = (primary, secondary = null) => ({ primary_color: primary, secondary_color: secondary, tertiary_color: null })
+  const { client, guild } = setup()
+  // gateway payloads carry colors; a role cached without them is cloned with the new ones
+  client.actions.GuildRoleUpdate.handle({ guild_id: '100', role: rawRole('500', 'Mods', { color: 255, colors: colors(255) }) })
+  const [oldRole, role] = emitted(client, Events.GuildRoleUpdate, () => client.actions.GuildRoleUpdate.handle({ guild_id: '100', role: rawRole('500', 'Mods', { color: 0x123456, colors: colors(0x123456) }) }))
+  const pages = [
+    pageOf(guild, []),
+    pageOf(guild, [
+      { at: T0 + 1000, user_id: '402', action_type: AuditLogEvent.RoleUpdate, target_id: '500', changes: [{ key: 'colors', old_value: colors(0x123456), new_value: colors(0xabcdef) }] },
+      { at: T0 - 100, user_id: '401', action_type: AuditLogEvent.RoleUpdate, target_id: '500', changes: [{ key: 'colors', old_value: colors(255), new_value: colors(0x123456) }] }
+    ])
+  ]
+  guild.fetchAuditLogs = async () => pages.shift()
+  const send = recorder()
+  await load('guildRoleUpdate').createHandler(deps(send, { now: () => T0 }))(oldRole, role)
+  assert.equal(fieldsOf(send.sent[0]).Color, 'Now: #123456\nWas: #0000ff')
+  assert.match(idOf(send.sent[0]), /Perpetrator = 401/)
+
+  // With an emoji change (no key), a colors entry that changes only the second colour does not change
+  // the colour compared, so it may be this one; one that changes the main colour is not.
+  const [oldRole2, role2] = emitted(client, Events.GuildRoleUpdate, () => client.actions.GuildRoleUpdate.handle({ guild_id: '100', role: rawRole('500', 'Mods', { color: 0x123456, colors: colors(0x123456), unicode_emoji: '🔥' }) }))
+  const fits = async changes => {
+    guild.fetchAuditLogs = async () => pageOf(guild, [{ at: T0, user_id: '401', action_type: AuditLogEvent.RoleUpdate, target_id: '500', changes }])
+    const out = recorder()
+    await load('guildRoleUpdate').createHandler(deps(out, { now: () => T0 }))(oldRole2, role2)
+    return /Perpetrator = 401/.test(idOf(out.sent[0]))
+  }
+  assert.equal(await fits([{ key: 'colors', old_value: colors(0x123456), new_value: colors(0x123456, 0xff0000) }]), true)
+  assert.equal(await fits([{ key: 'colors', old_value: colors(0x123456), new_value: colors(0xabcdef) }]), false)
 })

@@ -159,9 +159,9 @@ test('a role update shows each change, permissions by readable name, and matches
   assert.equal(opts.type, AuditLogEvent.RoleUpdate)
   assert.equal(opts.targetId, 'r1')
   assert.equal(opts.since, 9000)
-  assert.equal(opts.matches({ changes: [{ key: 'name' }] }), true)
-  assert.equal(opts.matches({ changes: [{ key: 'permissions' }] }), true)
-  assert.equal(opts.matches({ changes: [{ key: 'hoist' }] }), false, 'an entry for another change of the role')
+  assert.equal(opts.matches({ changes: [{ key: 'name', old: 'Mods', new: 'Moderators' }] }), true)
+  assert.equal(opts.matches({ changes: [{ key: 'permissions', old: String(P.KickMembers | P.SendMessages), new: String(P.ManageGuild | P.SendMessages) }] }), true)
+  assert.equal(opts.matches({ changes: [{ key: 'hoist', old: false, new: true }] }), false, 'an entry for another change of the role')
 })
 
 test('a role update of only the position is not logged and fetches nothing', async () => {
@@ -279,11 +279,11 @@ test('a channel update shows changed settings with upstream texts, and matches o
   assert.equal(opts.type, AuditLogEvent.ChannelUpdate)
   assert.equal(opts.targetId, '600')
   assert.equal(opts.since, 9000)
-  assert.equal(opts.matches({ action: AuditLogEvent.ChannelUpdate, changes: [{ key: 'bitrate' }] }), true)
+  assert.equal(opts.matches({ action: AuditLogEvent.ChannelUpdate, changes: [{ key: 'name', old: 'talk', new: 'chat' }] }), true)
   assert.equal(opts.matches({ action: AuditLogEvent.ChannelUpdate, changes: [{ key: 'bitrate', old: 64000, new: 96000 }] }), true)
   assert.equal(opts.matches({ action: AuditLogEvent.ChannelUpdate, changes: [{ key: 'bitrate', old: 96000, new: 128000 }] }), false, 'a later change of the same setting')
   assert.equal(opts.matches({ action: AuditLogEvent.ChannelUpdate, changes: [{ key: 'name', new: 'chat' }, { key: 'bitrate', new: 128000 }] }), false)
-  assert.equal(opts.matches({ action: AuditLogEvent.ChannelUpdate, changes: [{ key: 'topic' }] }), false)
+  assert.equal(opts.matches({ action: AuditLogEvent.ChannelUpdate, changes: [{ key: 'topic', new: 'hi' }] }), false)
   assert.equal(opts.matches({ action: AuditLogEvent.ChannelOverwriteUpdate, extra: { id: 'r1' } }), false)
 })
 
@@ -454,13 +454,15 @@ test('a server update shows the changed settings with upstream texts, and matche
   assert.equal(opts.type, AuditLogEvent.GuildUpdate)
   assert.equal(opts.targetId, 'g1')
   assert.equal(opts.since, 9000)
-  // features has no audit-log key, so with it changed any entry matches
-  assert.equal(opts.matches({ changes: [{ key: 'description' }] }), true)
+  // features has no audit-log key, so with it changed an entry for a setting not compared matches, but
+  // not one for a compared setting that did not change here
+  assert.equal(opts.matches({ changes: [{ key: 'banner_hash', new: 'b1' }] }), true)
+  assert.equal(opts.matches({ changes: [{ key: 'description', new: 'hi' }] }), false)
 
   const again = entries({ executor: user('mod') })
   await load('guildUpdate').createHandler({ send, findEntry: again, wait: noWait })(serverWith(), serverWith({ name: 'H', icon: 'abc' }))
-  assert.equal(again.calls[0].matches({ changes: [{ key: 'icon_hash' }] }), true)
-  assert.equal(again.calls[0].matches({ changes: [{ key: 'description' }] }), false)
+  assert.equal(again.calls[0].matches({ changes: [{ key: 'icon_hash', new: 'abc' }] }), true)
+  assert.equal(again.calls[0].matches({ changes: [{ key: 'description', new: 'hi' }] }), false)
 })
 
 test('a server update without an entry is not logged (as upstream), after a second look', async () => {
@@ -566,8 +568,10 @@ test('a role emoji change, which has no audit-log key, matches any entry for the
   await load('guildRoleUpdate').createHandler({ send: recorder(), findEntry: find, wait: noWait })(
     role('r1', 'A', { guild, unicodeEmoji: '🔥' }), role('r1', 'A', { guild, unicodeEmoji: '🌊' }))
   const { matches } = find.calls[0]
-  assert.equal(matches({ changes: [{ key: 'hoist', old: false, new: true }] }), true)
   assert.equal(matches({ changes: [] }), true)
+  assert.equal(matches({ changes: [{ key: 'flags', old: 0, new: 1 }] }), true, 'a setting not compared')
+  assert.equal(matches({ changes: [{ key: 'hoist', old: false, new: true }] }), false, 'hoist did not change here')
+  assert.equal(matches({ changes: [{ key: 'permissions', old: '0', new: String(P.SendMessages) }] }), false, 'nor the permissions')
 
   const both = entries({ executor: user('mod') })
   await load('guildRoleUpdate').createHandler({ send: recorder(), findEntry: both, wait: noWait })(
@@ -576,14 +580,14 @@ test('a role emoji change, which has no audit-log key, matches any entry for the
   assert.equal(both.calls[0].matches({ changes: [{ key: 'name', old: 'B', new: 'C' }] }), false, 'a later rename by someone else')
 })
 
-test('a role, server or topic update matches an entry by its new value, or by key when Discord sent none', async () => {
+test('a role, server or topic update matches an entry by its new value, a missing one read as cleared', async () => {
   const guild = guildWith()
   const topic = entries()
   await load('channelUpdate').createHandler({ client: clientWith(), send: recorder(), findEntry: topic, wait: noWait })(channelOf(guild, { topic: 'a' }), channelOf(guild, { topic: 'b' }))
   const topicEntry = (changes) => ({ action: AuditLogEvent.ChannelUpdate, changes })
   assert.equal(topic.calls[0].matches(topicEntry([{ key: 'topic', old: 'a', new: 'b' }])), true)
   assert.equal(topic.calls[0].matches(topicEntry([{ key: 'topic', old: 'b', new: 'c' }])), false, 'a later topic change')
-  assert.equal(topic.calls[0].matches(topicEntry([{ key: 'topic', old: 'a' }])), true)
+  assert.equal(topic.calls[0].matches(topicEntry([{ key: 'topic', old: 'a' }])), false, 'a clear, not this change to b')
 
   const find = entries({ executor: user('mod') })
   await load('guildRoleUpdate').createHandler({ send: recorder(), findEntry: find, wait: noWait })(
@@ -607,8 +611,18 @@ test('a server update with features changed still rejects an entry that contradi
   await load('guildUpdate').createHandler({ send: recorder(), findEntry: find, wait: noWait })(serverWith({ name: 'G' }), serverWith({ name: 'H', features: ['COMMUNITY'] }))
   const { matches } = find.calls[0]
   assert.equal(matches({ changes: [{ key: 'name', old: 'G', new: 'H' }] }), true)
-  assert.equal(matches({ changes: [{ key: 'verification_level', old: 1, new: 2 }] }), true, 'features has no key, so any entry')
+  assert.equal(matches({ changes: [{ key: 'banner_hash', new: 'b1' }] }), true, 'features has no key, so an entry for a setting not compared')
+  assert.equal(matches({ changes: [{ key: 'verification_level', old: 1, new: 2 }] }), false, 'the verification level did not change here')
   assert.equal(matches({ changes: [{ key: 'name', old: 'H', new: 'I' }] }), false)
+})
+
+test('a server features change does not hold an entry for an unknown widget setting (null) against it', async () => {
+  const find = entries({ executor: user('mod') })
+  await load('guildUpdate').createHandler({ send: recorder(), findEntry: find, wait: noWait })(serverWith({ widgetEnabled: null }), serverWith({ widgetEnabled: null, features: ['COMMUNITY'] }))
+  assert.equal(find.calls[0].matches({ changes: [{ key: 'widget_enabled', old: false, new: true }] }), true, 'not known to be unchanged')
+  const known = entries({ executor: user('mod') })
+  await load('guildUpdate').createHandler({ send: recorder(), findEntry: known, wait: noWait })(serverWith({ widgetEnabled: false }), serverWith({ widgetEnabled: false, features: ['COMMUNITY'] }))
+  assert.equal(known.calls[0].matches({ changes: [{ key: 'widget_enabled', old: false, new: true }] }), false, 'known, and unchanged')
 })
 
 test('a changed or created overwrite matches only an entry with its allow and deny as they are now', async () => {
@@ -661,7 +675,7 @@ test('a removed overwrite for a role deleted during the lookup is not logged; th
   find.calls = []
   await load('channelUpdate').createHandler({ client: clientWith(), send: quiet, findEntry: find, wait: noWait })(
     channelOf(guild, { overwrites: [overwrite('r1', OverwriteType.Role, P.ViewChannel)] }), channelOf(guild))
-  assert.deepEqual(find.calls.map(c => c.type), [AuditLogEvent.ChannelOverwriteDelete, AuditLogEvent.ChannelOverwriteDelete], 'looked up at the event, and again')
+  assert.deepEqual(find.calls.map(c => c.type), [AuditLogEvent.ChannelOverwriteDelete], 'looked up at the event, not again: nothing is left to log')
   assert.equal(quiet.sent.length, 0)
 
   guild.roles.cache.set('r1', role('r1', 'Mods', { color: 0xff0000, guild }))

@@ -32,7 +32,7 @@ const link = url => url ? `[This](${url})` : 'None'
 // servers no longer have. Settings upstream did not show (banner, owner, vanity URL, system channel
 // flags, safety alerts channel, boost progress bar) are not compared either. Discord's audit log has no
 // key for features, so a features change matches any server-update entry that does not set another
-// changed setting to a different value.
+// changed setting to a different value, nor change a setting that did not change.
 const PROPS = [
   ['systemChannelId', ['system_channel_id'], (a, b, g) => ({ name: 'Welcome Message Channel', value: nowWas(channel(g, a), channel(g, b)) })],
   ['afkTimeout', ['afk_timeout'], (a, b) => ({ name: 'AFK Timeout', value: nowWas(a ? a / 60 : 'None', b ? b / 60 : 'None', ' minutes') })],
@@ -83,19 +83,26 @@ function createHandler ({ send, findEntry = findAuditEntry, wait = ms => new Pro
 
     // The entry for this change: it changes a setting that changed here, to the value it has now (see
     // changesFit). So two people who change settings moments apart, the same one or not, are each
-    // credited with their own change, where the entry has the new value; one Discord sent without a
-    // new value (a cleared icon or description) counts by its key alone.
+    // credited with their own change; one Discord sent without a new value (a cleared icon or
+    // description) is read as clearing it.
     const fits = new Map()
     for (const [prop, ks, field] of changed) {
       for (const k of ks) fits.set(k, v => field(v, was[prop], newGuild).value === field(state[prop], was[prop], newGuild).value)
     }
     const anyEntry = changed.some(([, k]) => !k.length)
+    // With a features change (no key), the settings that did not change: an entry changing one of them
+    // is not for this event. The widget setting is left out while it is not known (null).
+    const unchanged = new Map()
+    for (const [prop, ks] of PROPS) {
+      if (state[prop] !== was[prop] || (prop === 'widgetEnabled' && (was[prop] === null || state[prop] === null))) continue
+      for (const k of ks) unchanged.set(k)
+    }
     const look = () => findEntry(newGuild, {
       type: AuditLogEvent.GuildUpdate,
       targetId: newGuild.id,
       maxAgeMs: MAX_AGE_MS,
       since,
-      matches: e => changesFit(e, fits, anyEntry)
+      matches: e => changesFit(e, fits, anyEntry, unchanged)
     }, logger)
     let entry = await look()
     if (!entry) {

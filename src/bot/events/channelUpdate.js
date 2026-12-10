@@ -136,19 +136,20 @@ function createHandler ({ client, send, findEntry = findAuditEntry, wait = ms =>
 
     // The entry for this change, of the type(s) of change seen. A setting change's entry must change a
     // setting that changed here, to the value it has now; an overwrite's entry must be for an overwrite
-    // that changed here (and, created or changed, with the allow and deny it has now).
+    // that changed here, created or changed with the allow and deny it has now, removed with the allow
+    // and deny it had. An allow or deny Discord sent without a value is read as none ('0').
     const fits = new Map(changedProps.map(([prop, , key, show]) => [key, v => show(v) === show(state[prop])]))
     if (state.topic !== was.topic) fits.set('topic', v => (v ?? '') === (state.topic ?? ''))
-    const overwriteFits = (e, ow) => (e.changes ?? []).every(c => !['allow', 'deny'].includes(c.key) || !('new' in c) || String(c.new) === String(ow[c.key]))
+    const overwriteFits = (e, ow, side) => (e.changes ?? []).every(c => !['allow', 'deny'].includes(c.key) || String(side in c ? c[side] : '0') === String(ow[c.key]))
     const createdIds = new Set(created)
     const removedIds = new Set(removed)
     const updatedIds = new Set(updated)
     const matches = e => {
       const id = e.extra?.id
       if (e.action === AuditLogEvent.ChannelUpdate) return changesFit(e, fits)
-      if (e.action === AuditLogEvent.ChannelOverwriteCreate) return createdIds.has(id) && overwriteFits(e, state.overwrites.get(id))
-      if (e.action === AuditLogEvent.ChannelOverwriteDelete) return removedIds.has(id)
-      if (e.action === AuditLogEvent.ChannelOverwriteUpdate) return updatedIds.has(id) && overwriteFits(e, state.overwrites.get(id))
+      if (e.action === AuditLogEvent.ChannelOverwriteCreate) return createdIds.has(id) && overwriteFits(e, state.overwrites.get(id), 'new')
+      if (e.action === AuditLogEvent.ChannelOverwriteDelete) return removedIds.has(id) && overwriteFits(e, was.overwrites.get(id), 'old')
+      if (e.action === AuditLogEvent.ChannelOverwriteUpdate) return updatedIds.has(id) && overwriteFits(e, state.overwrites.get(id), 'new')
       return false
     }
     // One fetch per type, so other servers' activity (a burst of bans) does not push this entry out of
@@ -167,15 +168,20 @@ function createHandler ({ client, send, findEntry = findAuditEntry, wait = ms =>
       }
       return newest
     }
+    // A role deleted since the event: its overwrite's removal is not logged either. Checked before the
+    // second look too, so the updates for a deleted role's overwrites that arrive before the role delete
+    // do not look again for nothing.
+    const keptParts = () => parts.filter(p => !(p.removal && roleGone(p.removal.id, p.removal.type)))
+    const loggable = kept => settingFields.length || kept.some(p => p.fields.length) || topic?.description
     let entry = await look()
     if (!entry) {
       await wait(RETRY_MS)
+      if (!loggable(keptParts())) return
       entry = await look()
     }
-    // A role deleted since the event: its overwrite's removal is not logged either.
-    const kept = parts.filter(p => !(p.removal && roleGone(p.removal.id, p.removal.type)))
+    const kept = keptParts()
+    if (!loggable(kept)) return
     const shown = [...settingFields, ...kept.flatMap(p => p.fields)]
-    if (!shown.length && !topic?.description) return
     for (const p of kept) if (p.color) embed.color = p.color
     if (topic?.description) embed.description += topic.description
 
