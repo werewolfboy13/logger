@@ -1875,3 +1875,57 @@ for (const [kind, entry, failing] of [
     })
   }
 }
+
+// A wait cut short by shutdown (the bot's delayed wait resolves to true, see modules/delayedWork): the
+// second look comes at once, before an exact entry or a role delete has had time to arrive.
+const cutShort = async () => true
+test('cut short: an overwrite change whose only entry fits with a stale copy is logged as Unknown, not credited to it', async () => {
+  const { client, guild, old, updated } = staleOverwrite()
+  const calls = countedAudit(guild, () => [overwriteChange(T0 - 100, '401', [migratedAllow, denied])], [T0 + 10, T0 + 3010])
+  const send = recorder()
+  await load('channelUpdate').createHandler({ client: clientFor(client), ...deps(send, { now: () => T0, wait: cutShort }) })(old, updated)
+  assert.equal(calls.length, 2, 'it still looks a second time')
+  assert.match(fieldsOf(send.sent[0])['role Mods'], /DENY Add Reactions/)
+  assert.match(idOf(send.sent[0]), /User = Unknown, no audit log entry/)
+})
+test('cut short: an overwrite change is still credited to an entry that fits in full on the second look', async () => {
+  const { client, guild, old, updated } = staleOverwrite()
+  const full = overwriteChange(T0 - 100, '401', [{ key: 'allow', old_value: stale, new_value: migrated }, denied])
+  fakeAudit(guild, clock => clock >= T0 + 2000 ? [full] : [], [T0 + 10, T0 + 3010])
+  const send = recorder()
+  await load('channelUpdate').createHandler({ client: clientFor(client), ...deps(send, { now: () => T0, wait: cutShort }) })(old, updated)
+  assert.match(idOf(send.sent[0]), /User = 401/)
+})
+test('cut short: a removed role overwrite is still logged and credited with its own exact entry on the second look', async () => {
+  const { client, guild } = setup()
+  const { old, updated } = client.actions.ChannelUpdate.handle(rawChannel({ permission_overwrites: [] }))
+  fakeAudit(guild, clock => clock >= T0 + 2000 ? [removalOf(T0 - 100, '401', String(P.ViewChannel | P.SendMessages))] : [], [T0 + 10, T0 + 3010])
+  const send = recorder()
+  await load('channelUpdate').createHandler({ client: clientFor(client), ...deps(send, { now: () => T0, wait: cutShort }) })(old, updated)
+  assert.equal(fieldsOf(send.sent[0])['Overwrite Removed'], 'For: role Mods')
+  assert.match(idOf(send.sent[0]), /User = 401/)
+})
+// The role delete may still be on its way, so a removed role overwrite with no entry of its own is left
+// out; the rest of the update is logged with its own entry.
+test('cut short: a rename is credited and logged without the removed role overwrite that has no entry of its own', async () => {
+  const { client, guild } = setup()
+  const { old, updated } = client.actions.ChannelUpdate.handle(rawChannel({ name: 'x', permission_overwrites: [] }))
+  fakeAudit(guild, clock => clock >= T0 + 2000 ? [renamed()] : [], Array(4).fill(0).map((_, i) => i < 2 ? T0 + 10 : T0 + 3010))
+  const send = recorder()
+  await load('channelUpdate').createHandler({ client: clientFor(client), ...deps(send, { now: () => T0, wait: cutShort }) })(old, updated)
+  assert.equal(send.sent.length, 1)
+  assert.equal(fieldsOf(send.sent[0]).Name, 'Now: x\nWas: general')
+  assert.equal(fieldsOf(send.sent[0])['Overwrite Removed'], undefined)
+  assert.match(idOf(send.sent[0]), /User = 401/)
+})
+// A member overwrite is not removed by a role delete: with no entry it is logged as Unknown, as when the
+// wait runs its full time.
+test('cut short: a removed member overwrite with no entry is still logged, as Unknown', async () => {
+  const { client, guild } = setup([rawChannel({ permission_overwrites: [{ id: '400', type: 1, allow: String(P.ViewChannel), deny: '0' }] })])
+  const { old, updated } = client.actions.ChannelUpdate.handle(rawChannel({ permission_overwrites: [] }))
+  fakeAudit(guild, () => [], [T0 + 10, T0 + 3010])
+  const send = recorder()
+  await load('channelUpdate').createHandler({ client: clientFor(client), ...deps(send, { now: () => T0, wait: cutShort }) })(old, updated)
+  assert.equal(fieldsOf(send.sent[0])['Overwrite Removed'], 'For: member <@400>')
+  assert.match(idOf(send.sent[0]), /User = Unknown, no audit log entry/)
+})

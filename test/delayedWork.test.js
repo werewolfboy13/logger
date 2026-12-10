@@ -6,15 +6,23 @@ const { fakeLogger } = require('./helpers')
 
 const tick = () => new Promise(resolve => setImmediate(resolve))
 
-test('a wait resolves after its time when nothing cuts it short', async () => {
+test('a wait resolves to false after its time when nothing cuts it short', async () => {
   const delayed = createDelayedWork()
   let done = false
-  const waiting = delayed.wait(20).then(() => { done = true })
+  const waiting = delayed.wait(20).then(cut => { done = true; return cut })
   await tick()
   assert.equal(done, false)
   assert.equal(delayed.sleeping(), 1)
-  await waiting
+  assert.equal(await waiting, false, 'not cut short')
   assert.equal(delayed.sleeping(), 0)
+})
+
+test('a wait cut short by finish() resolves to true', async () => {
+  const delayed = createDelayedWork()
+  const waiting = delayed.wait(60000)
+  await tick()
+  await delayed.finish()
+  assert.equal(await waiting, true)
 })
 
 test('finish() cuts the waits short and resolves once the tracked work has settled', async () => {
@@ -34,10 +42,10 @@ test('finish() cuts the waits short and resolves once the tracked work has settl
 test('after finish(), a new wait does not wait', async () => {
   const delayed = createDelayedWork()
   await delayed.finish()
-  let done = false
-  delayed.wait(60000).then(() => { done = true })
+  let done = null
+  delayed.wait(60000).then(cut => { done = cut })
   await tick()
-  assert.equal(done, true)
+  assert.equal(done, true, 'resolved at once, as cut short')
 })
 
 // The bot's ban and invite-delete handlers use the shared delayed work, which shutdown finishes.

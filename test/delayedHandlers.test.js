@@ -188,3 +188,57 @@ test('shutdown sends a role\'s and an emoji\'s logs before it exits, cutting the
   assert.ok(timeline.indexOf('sent guildEmojisUpdate') < timeline.indexOf('disconnected'))
   await Promise.all(runs)
 })
+
+// Deleting a role makes Discord update every channel with an overwrite for it, sometimes before the role
+// delete; those removals are not logged (see channelUpdate). Its wait gives the role delete time to
+// arrive. Here the role delete has not arrived when shutdown cuts the wait short, and the second look
+// finds no entry: nothing is logged, as in normal running when the role delete arrives during the wait.
+// The real handle() and delayed work; Mods (500) is still cached when the handler finishes.
+function roleOverwriteRemoved (env) {
+  env.client.actions.ChannelUpdate.handle(rawChannel({ permission_overwrites: [{ id: '500', type: 0, allow: String(P.SendMessages), deny: '0' }] }))
+  const { old, updated } = env.client.actions.ChannelUpdate.handle(rawChannel({ permission_overwrites: [] }))
+  return [old, updated]
+}
+test('channelUpdate: a removed role overwrite with no entry is not logged when shutdown cuts the wait short before the role delete', async () => {
+  for (const file of ['bot/modules/delayedWork.js', 'bot/events/channelUpdate.js']) delete require.cache[src(file)]
+  const env = setup()
+  global.bot = env.bot
+  global.logger = fakeLogger()
+  const sent = []
+  stub('bot/modules/webhooksender.js', async pkg => { sent.push(pkg) })
+  let looks = 0
+  env.guild.fetchAuditLogs = async () => { looks++; return auditPage(env.guild) }
+  const delayed = require(src('bot/modules/delayedWork.js')).botDelayedWork()
+  try {
+    const run = require(src('bot/events/channelUpdate.js')).handle(...roleOverwriteRemoved(env))
+    await ticks()
+    assert.equal(delayed.sleeping(), 1, 'waiting for the second look')
+    await delayed.finish()
+    await run
+    assert.equal(looks, 2, 'it looked a second time')
+    assert.ok(env.guild.roles.cache.has('500'), 'the role delete has not arrived')
+    assert.equal(sent.length, 0)
+  } finally {
+    delete require.cache[src('bot/modules/delayedWork.js')]
+  }
+})
+test('channelUpdate: in normal running, a removed role overwrite is not logged when the role delete arrives during the wait, and is logged as Unknown when none does', async () => {
+  for (const roleDeleted of [true, false]) {
+    const env = setup()
+    env.guild.fetchAuditLogs = async () => auditPage(env.guild)
+    const sent = []
+    // the wait runs its full time (resolves to false, as the delayed wait's timer does)
+    const wait = async () => {
+      if (roleDeleted) env.client.actions.GuildRoleDelete.handle({ guild_id: '100', role_id: '500' })
+      return false
+    }
+    const handler = freshEvent('channelUpdate').createHandler({ client: env.bot, send: async pkg => { sent.push(pkg) }, wait, logger: fakeLogger() })
+    await handler(...roleOverwriteRemoved(env))
+    if (roleDeleted) {
+      assert.equal(sent.length, 0, 'the role delete arrived')
+    } else {
+      assert.equal(sent.length, 1, 'no role delete: a removal by someone')
+      assert.match(sent[0].embeds[0].fields.at(-1).value, /User = Unknown, no audit log entry/)
+    }
+  }
+})

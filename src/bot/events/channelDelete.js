@@ -19,7 +19,7 @@ const UNKNOWN_AUTHOR = { name: 'Unknown User', icon_url: 'https://logger.bot/sta
 const MAX_AGE_MS = 3000
 // When the first look finds no entry, the bot looks once more after this long. Shutdown cuts the
 // wait short (see modules/delayedWork) and waits for the handler to finish
-// (with no entry by then, nothing is logged).
+// (with no entry by then, it is logged with an unknown user).
 const RETRY_MS = 3000
 
 // A server channel was deleted, with who deleted it from the audit log (or an unknown user), and its

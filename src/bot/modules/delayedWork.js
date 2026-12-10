@@ -12,7 +12,8 @@
 // only with an entry still logs nothing when Discord has not written it by then.)
 //
 // track(promise): a handler's run, awaited by finish().
-// wait(ms):       resolves after ms, or at once when finish() is called (or has been).
+// wait(ms):       resolves to false after ms, or to true at once when finish() is called (or has
+//                 been): the wait was cut short, so what it gave time for may not have happened yet.
 // finish():       cuts every wait short, and resolves once the tracked handlers have settled.
 function createDelayedWork () {
   const running = new Set()
@@ -20,14 +21,14 @@ function createDelayedWork () {
   let finishing = false
 
   function wait (ms) {
-    if (finishing) return Promise.resolve()
+    if (finishing) return Promise.resolve(true)
     return new Promise(resolve => {
-      const wake = () => {
+      const wake = cutShort => {
         clearTimeout(timer)
         sleeping.delete(wake)
-        resolve()
+        resolve(cutShort)
       }
-      const timer = setTimeout(wake, ms)
+      const timer = setTimeout(() => wake(false), ms)
       sleeping.add(wake)
     })
   }
@@ -41,7 +42,7 @@ function createDelayedWork () {
 
   async function finish () {
     finishing = true
-    for (const wake of [...sleeping]) wake()
+    for (const wake of [...sleeping]) wake(true)
     await Promise.allSettled([...running])
   }
 

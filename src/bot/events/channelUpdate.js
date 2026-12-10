@@ -27,8 +27,10 @@ const COLOR = 0x03d3fc
 // A's entry still fits B's change.
 const MAX_AGE_MS = 3000
 // When the first look finds no entry, the bot looks once more after this long. Shutdown cuts the
-// wait short (see modules/delayedWork) and waits for the handler to finish
-// (with no entry by then, nothing is logged).
+// wait short (see modules/delayedWork) and waits for the handler to finish (with no entry by then, it
+// is logged as "Unknown, no audit log entry"). The wait also gives an exact entry time to come before
+// a stale-copy one is taken, and a role delete time to arrive (see roleGone), so after a wait cut short
+// no stale-copy entry is taken, and a removed role overwrite is logged only with its own entry.
 const RETRY_MS = 3000
 
 // The settings compared, in the order shown: [property, field name, audit-log change key, how a value
@@ -202,7 +204,8 @@ function createHandler ({ client, send, findEntry = findAuditEntry, wait = ms =>
     // Audit Log during the wait), no fallback is taken, not even one kept from the first look: an entry
     // that fits in full may have come unseen, and the fallback may then be someone else's (a later
     // removal of the overwrite re-created with more bits). That gives up the author's own stale-copy
-    // entry seen on the first look, in that case, for Unknown: a wrong name is worse.
+    // entry seen on the first look, in that case, for Unknown: a wrong name is worse. The same holds when
+    // shutdown cut the wait short: an entry that fits in full may not have been written yet.
     let fallback = null
     const ts = e => e.createdTimestamp ?? 0
     const closer = (a, b) => {
@@ -227,6 +230,11 @@ function createHandler ({ client, send, findEntry = findAuditEntry, wait = ms =>
     }
     const createdIds = new Set(created)
     const removedIds = new Set(removed)
+    // The removed overwrites seen with an exact delete entry of their own (see exactDelete), on either
+    // look: after a wait cut short, a removed role overwrite is logged only if it is here (see below).
+    // A look stops at the first entry that fits, so of two removals in one update only the newer entry's
+    // is seen, and the other removal is then left out at shutdown (an update rarely removes two).
+    const ownDeletes = new Set()
     const updatedIds = new Set(updated)
     const matches = e => {
       const id = e.extra?.id
@@ -235,7 +243,10 @@ function createHandler ({ client, send, findEntry = findAuditEntry, wait = ms =>
       if (e.action === AuditLogEvent.ChannelOverwriteDelete) {
         if (!removedIds.has(id)) return false
         const ow = was.overwrites.get(id)
-        if (exactDelete(e, ow)) return true
+        if (exactDelete(e, ow)) {
+          ownDeletes.add(id)
+          return true
+        }
         if (deleteFits(e, ow) && closer(e, fallback)) fallback = e
         return false
       }
@@ -247,8 +258,9 @@ function createHandler ({ client, send, findEntry = findAuditEntry, wait = ms =>
     }
     // One fetch per type, so other activity in this server (a burst of bans) does not push this entry out
     // of the page; usually one type changed. The newest entry that fits in full, of any type, is taken; on
-    // the second look, when none does and no type's fetch failed or was refused, the fallback closest to
-    // the time the handler started (`since`), of any type and of either look.
+    // the second look, when none does, no type's fetch failed or was refused and the wait before it ran
+    // its full time, the fallback closest to the time the handler started (`since`), of any type and of
+    // either look.
     const types = [
       ...(fits.size ? [AuditLogEvent.ChannelUpdate] : []),
       ...(created.length ? [AuditLogEvent.ChannelOverwriteCreate] : []),
@@ -256,7 +268,7 @@ function createHandler ({ client, send, findEntry = findAuditEntry, wait = ms =>
       ...(removed.length ? [AuditLogEvent.ChannelOverwriteDelete] : [])
     ]
     const newer = (a, b) => a && (!b || (a.createdTimestamp ?? 0) > (b.createdTimestamp ?? 0))
-    const look = async (last) => {
+    const look = async (takeFallback) => {
       let newest = null
       let failed = false
       const onFail = () => { failed = true }
@@ -264,19 +276,26 @@ function createHandler ({ client, send, findEntry = findAuditEntry, wait = ms =>
         const entry = await findEntry(guild, { type, limit: 50, targetId: newChannel.id, maxAgeMs: MAX_AGE_MS, since, matches, onFail }, logger)
         if (newer(entry, newest)) newest = entry
       }
-      return newest ?? (last && !failed ? fallback : null)
+      return newest ?? (takeFallback && !failed ? fallback : null)
     }
     // A role deleted since the event: its overwrite's removal is not logged either. Checked before the
     // second look too, so the updates for a deleted role's overwrites that arrive before the role delete
     // do not look again for nothing.
-    const keptParts = () => parts.filter(p => !(p.removal && roleGone(p.removal.id, p.removal.type)))
+    // When shutdown cut the wait short (it resolves to true), the role delete may still be on its way, so
+    // a removed role overwrite is logged only with an exact delete entry of its own (Discord is not known
+    // to write one for the overwrites a role delete removes); without one it is left out. No stale-copy
+    // entry is taken then either (see the fallback above). A missing log at shutdown is better than a
+    // false one.
+    const forGoneRole = p => p.removal && roleGone(p.removal.id, p.removal.type)
+    const unproven = p => p.removal?.type === OverwriteType.Role && !ownDeletes.has(p.removal.id)
     let entry = await look(false)
+    let cutShort = false
     if (!entry) {
-      await wait(RETRY_MS)
-      if (!loggable(keptParts())) return
-      entry = await look(true)
+      cutShort = await wait(RETRY_MS) === true
+      if (!loggable(parts.filter(p => !forGoneRole(p)))) return
+      entry = await look(!cutShort)
     }
-    const kept = keptParts()
+    const kept = parts.filter(p => !forGoneRole(p) && !(cutShort && unproven(p)))
     if (!loggable(kept)) return
     const shown = [...settingFields, ...kept.flatMap(p => p.fields)]
     for (const p of kept) if (p.color) embed.color = p.color
