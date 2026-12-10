@@ -22,7 +22,7 @@ through `<`, and Windows PowerShell 5.1's `>` corrupts them.
    or a network share: see Backups) and download the two files. Paste it as one block:
 
    ```bash
-   if [ -e ~/logger ]; then echo "~/logger already exists: nothing was downloaded"; else
+   if [ -e ~/logger ] || [ -L ~/logger ]; then echo "~/logger already exists: nothing was downloaded"; else
      mkdir ~/logger && cd ~/logger &&
      curl -fsSLO https://raw.githubusercontent.com/werewolfboy13/logger/development/compose.yaml &&
      curl -fsSL -o .env https://raw.githubusercontent.com/werewolfboy13/logger/development/env.example &&
@@ -35,10 +35,12 @@ through `<`, and Windows PowerShell 5.1's `>` corrupts them.
    If it says `~/logger already exists`, nothing was downloaded and nothing was changed:
    - If that folder is your current setup, keep using it. Don't download `env.example` into it
      again: that would replace your `.env` and its keys.
-   - If it is the old folder from "Moving from upstream's `docker-compose.yml`" below, rename it
-     (`mv ~/logger ~/logger-old`) and paste the block again.
-   - If it is left from a run of this block that stopped at a download, delete it (`rm -r ~/logger`)
-     and paste the block again.
+   - If it is an old install from upstream's `docker-compose.yml`, follow "Moving from upstream's
+     `docker-compose.yml`" below instead. Don't rename the folder before its step 1 has stopped the
+     old stack: renaming it while that stack runs leaves Docker unable to stop it from the folder.
+   - If it is left from a run of this block that stopped at a download, remove it with
+     `rm -f ~/logger/compose.yaml && rmdir ~/logger` (this refuses if anything else is in it) and
+     paste the block again.
 
 2. Create the bot in the [Discord developer portal](https://discord.com/developers/applications):
    - **New Application**, then **Bot**. Copy the token (**Reset Token**).
@@ -127,13 +129,17 @@ Clone into your home folder on the main disk, for the same reasons as in step 1 
 Paste it as one block:
 
 ```bash
-cd ~ && git clone https://github.com/werewolfboy13/logger && cd logger &&
+cd ~ && git clone https://github.com/werewolfboy13/logger && cd ~/logger &&
   cp env.example .env && chmod 600 .env
 ```
 
-If it stops with `destination path 'logger' already exists` (for example because you started the
-quick start first), nothing was changed. Rename that folder (`mv ~/logger ~/logger-pull`), paste the
-block again, and copy the values you need from `~/logger-pull/.env`.
+If it stops with `destination path 'logger' already exists`, nothing was changed:
+- If `~/logger` is an old install from upstream's `docker-compose.yml`, follow "Moving from
+  upstream's `docker-compose.yml`" below instead.
+- If you started the quick start first, rename that folder (`mv ~/logger ~/logger-pull`; pick a name
+  that doesn't exist yet), paste the block again, and copy every value you filled in from
+  `~/logger-pull/.env`, above all `AES_KEY` and `PGPASSWORD` (a database that has already started
+  keeps its first password).
 
 Do steps 2 and 3 of the quick start: create the bot (with its two intents) and fill in `.env`.
 
@@ -175,16 +181,21 @@ To stay on one version, set `LOGGER_TAG` in `.env` (for example `LOGGER_TAG=3.4`
 or `3.4.0` exactly). `latest` is the newest release; `edge` follows the development branch and may
 break.
 
-`compose.yaml` pins Postgres and Redis by digest. To update them, download a newer `compose.yaml`
-(only that file: never download `env.example` over your `.env`), then run the two update commands
-above:
+`compose.yaml` pins Postgres and Redis by digest. To update them, first download a newer
+`compose.yaml` (only that file: never download `env.example` over your `.env`):
 
 ```bash
 cd ~/logger && curl -fsSLO https://raw.githubusercontent.com/werewolfboy13/logger/development/compose.yaml
 ```
 
-If you use the Docker Hardened Images databases, also download a newer `compose.dhi.yaml` the same
-way (`curl -fsSLO https://raw.githubusercontent.com/werewolfboy13/logger/development/compose.dhi.yaml`).
+If you use the Docker Hardened Images databases, also download a newer `compose.dhi.yaml`:
+
+```bash
+cd ~/logger && curl -fsSLO https://raw.githubusercontent.com/werewolfboy13/logger/development/compose.dhi.yaml
+```
+
+Then run the two update commands at the top of this section. In a clone (Building from source), run
+`git pull` instead of downloading.
 
 ## Backups
 
@@ -220,12 +231,13 @@ be readable by other users even when a backup succeeds.
 
 If the logger folder is on such a drive or share, move the whole folder, with its hidden `.env`, to
 your home folder, then make the secrets private again (those drives don't keep that setting). Put the
-folder's current path in the first line, in quotes (or drag the folder into the terminal to type it),
-and add the name of each `.dump` file you moved to the end. If the folder isn't called `logger`, use
-its real name after `~/`. Paste it as one block:
+folder's current path in the first line, in quotes (or delete `"/path/to/logger"`, quotes included,
+and drag the folder into its place), and add the name of each `.dump` file you moved to the end. If
+the folder isn't called `logger`, use its real name in the second line, in quotes if it has spaces
+(`cd ~/"My Bot"`). Paste it as one block:
 
 ```bash
-mv "/path/to/logger" ~/ &&
+command mv "/path/to/logger" ~/ &&
   cd ~/logger &&
   chmod 600 .env
 ```
@@ -346,10 +358,13 @@ Again, delete `logger-switch.dump` or keep it somewhere safe once you're happy.
 You need Node 26, Postgres 14 or newer, and Redis.
 
 ```bash
-cd ~ && git clone https://github.com/werewolfboy13/logger && cd logger &&
+cd ~ && git clone https://github.com/werewolfboy13/logger && cd ~/logger &&
   cp env.example .env && chmod 600 .env &&
   npm ci --omit=dev
 ```
+
+If it stops with `destination path 'logger' already exists`, nothing was changed: see the same note
+in "Building from source".
 
 Fill in `.env` with `PGHOST=localhost` and `REDIS_HOST=localhost`. Register the slash commands (once,
 and again after an update that changes them), then start the bot, which runs in the foreground:
@@ -434,8 +449,9 @@ Windows doesn't need it.
    docker compose down
    ```
 
-2. If the old folder is `~/logger`, rename it first (`mv ~/logger ~/logger-old`), so the quick
-   start makes a new folder instead of stopping; the old `.env` is then `~/logger-old/.env`.
+2. If the old folder is `~/logger`, rename it now that its stack is stopped
+   (`mv ~/logger ~/logger-old`; pick a name that doesn't exist yet), so the quick start makes a new
+   folder instead of stopping; the old `.env` is then `~/logger-old/.env`.
    Set up the new stack as in the quick start, but copy `BOT_TOKEN`, `PGUSER`, `PGPASSWORD`,
    `PGDATABASE` and, above all, **the old `AES_KEY`** from the old `.env`. Add a `REDIS_PASSWORD`.
    Don't start it yet, and copy `logger.dump` next to the new `compose.yaml`.
