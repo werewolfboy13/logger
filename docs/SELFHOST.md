@@ -171,18 +171,19 @@ server's settings.**
 Back up (replace `logger` with your `PGUSER` and `PGDATABASE` if you changed them). Each run writes a
 new file named with the date and time and never replaces an existing one. `umask 077` makes the file
 readable only by you from the start, since it holds every server's settings. The dump is written to
-a `.part` file, checked in full, and only then given its final name:
+a temporary `.part` file, checked in full, and only then saved under its final name:
 
 ```bash
-(umask 077 && f=logger-$(date +%F-%H%M%S).dump && if [ ! -e "$f" ] && docker compose exec -T postgres pg_dump -U logger -d logger -Fc > "$f.part" && \
-  docker compose exec -T postgres pg_restore -f - < "$f.part" > /dev/null && mv -- "$f.part" "$f"; then echo "Dump OK: $f"; else rm -f -- "$f.part"; echo "Backup failed, nothing kept"; false; fi)
+(umask 077 && f=logger-$(date +%F-%H%M%S).dump && p= && if [ ! -e "$f" ] && p=$(mktemp "$f.part.XXXXXX") && docker compose exec -T postgres pg_dump -U logger -d logger -Fc > "$p" && \
+  docker compose exec -T postgres pg_restore -f - < "$p" > /dev/null && sync && ln -- "$p" "$f"; then rm -f -- "$p"; echo "Dump OK: $f"; else [ -z "$p" ] || rm -f -- "$p"; echo "Backup failed, nothing kept"; false; fi)
 ```
 
-Only a run that prints `Dump OK` with a file name made a backup. A failed run prints
-`Backup failed, nothing kept` and removes its `.part` file (a second run in the same second fails
-this way: run it again). A run you interrupt (Ctrl-C, a closed
-terminal) can leave a `logger-*.dump.part` file behind: delete it. Files ending in `.dump` are always
-complete, checked backups.
+Only count a run that printed `Dump OK` and a file name. A failed run prints
+`Backup failed, nothing kept` and removes its temporary file. If two runs start in the same second,
+one of them fails this way: run it again. A run you interrupt (Ctrl-C, a closed terminal) can leave
+a temporary `logger-*.dump.part.*` file behind: delete it. The final step needs a disk that supports
+hard links, as normal Linux, macOS and Windows (NTFS) disks do. The `.dump` files made by this
+guide's commands are complete, checked backups.
 
 Keep a copy of `AES_KEY` with the backups: the stored messages in them can't be read without it.
 
@@ -223,11 +224,13 @@ use `logger` as the Postgres user and database; put yours in if you changed `PGU
 
    ```bash
    docker compose stop logger
-   (umask 077 && docker compose exec -T postgres pg_dump -U logger -d logger -Fc > logger-switch.dump) && \
-     docker compose exec -T postgres pg_restore -f - < logger-switch.dump > /dev/null && echo "Dump OK"
+   (umask 077 && docker compose exec -T postgres pg_dump -U logger -d logger -Fc > logger-switch.dump.part && \
+     docker compose exec -T postgres pg_restore -f - < logger-switch.dump.part > /dev/null && sync && \
+     mv -- logger-switch.dump.part logger-switch.dump) && echo "Dump OK"
    ```
 
-   Go on only when it prints `Dump OK`. If it doesn't, nothing has changed yet: run
+   Go on only when it prints `Dump OK`. If it doesn't, nothing has changed yet, and an earlier
+   `logger-switch.dump` is left as it was: delete `logger-switch.dump.part`, run
    `docker compose start logger` and look at the error.
 
 3. Stop the stack, and record the switch in `.env`, so that every later `docker compose` command
@@ -362,11 +365,13 @@ Windows doesn't need it.
    ```bash
    docker compose stop loggerbot
    docker compose up -d --wait postgres
-   (umask 077 && docker compose exec -T postgres pg_dump -U YOUR_PGUSER -d YOUR_PGDATABASE -Fc > logger.dump) && \
-     docker compose exec -T postgres pg_restore -f - < logger.dump > /dev/null && echo "Dump OK"
+   (umask 077 && docker compose exec -T postgres pg_dump -U YOUR_PGUSER -d YOUR_PGDATABASE -Fc > logger.dump.part && \
+     docker compose exec -T postgres pg_restore -f - < logger.dump.part > /dev/null && sync && \
+     mv -- logger.dump.part logger.dump) && echo "Dump OK"
    ```
 
-   Go on only when it prints `Dump OK`. The check reads the whole dump, so a cut-off file fails it.
+   Go on only when it prints `Dump OK`. The check reads the whole dump, so a cut-off file fails it
+   and is left as `logger.dump.part`: delete it and look at the error.
    Then stop the old stack:
 
    ```bash
