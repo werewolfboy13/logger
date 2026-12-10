@@ -14,9 +14,9 @@ is needed to run it.
 ## Quick start (pull only)
 
 You need Docker Engine 25 or newer with the Compose plugin (`docker version`,
-`docker compose version`). Node isn't needed. On Windows, run the commands in this guide in WSL or
-Git Bash: PowerShell can't pass the binary database dumps through `<`, and Windows PowerShell 5.1's
-`>` corrupts them.
+`docker compose version`). Node isn't needed. Run the commands in this guide in bash, zsh or sh, not
+csh, tcsh or fish. On Windows, use WSL or Git Bash: PowerShell can't pass the binary database dumps
+through `<`, and Windows PowerShell 5.1's `>` corrupts them.
 
 1. Make a folder and download the two files:
 
@@ -181,10 +181,15 @@ a temporary `.part` file, checked in full, and only then saved under its final n
 Only count a run that printed `Dump OK` and a file name. A failed run prints
 `Backup failed, nothing kept` and removes its temporary file. If two runs start in the same second,
 one of them fails this way: run it again. A run you interrupt (Ctrl-C, a closed terminal) can leave
-a temporary `logger-*.dump.part.*` file behind: delete it. The final step needs a disk that supports
-hard links, as normal Linux, macOS and Windows (NTFS) disks do. USB drives formatted exFAT or FAT32,
-and some network shares, don't: back up on the main disk and copy the file across. The `.dump` files made by this
-guide's commands are complete, checked backups.
+a temporary `logger-*.dump.part.*` file behind: delete it. The `.dump` files made by this guide's
+commands are complete, checked backups.
+
+Run the backup in the logger folder. Its final step needs a disk that supports hard links, as normal
+Linux, macOS and Windows (NTFS) disks do. USB drives formatted exFAT or FAT32, and some network
+shares, don't (and can't keep the file readable only by you either). If the logger folder is on such
+a drive, move it to the main disk first: the database is in a Docker volume, not in the folder, and
+`compose.yaml` names the project, so the moved folder runs the same stack. Then back up there and
+copy the file across.
 
 Keep a copy of `AES_KEY` with the backups: the stored messages in them can't be read without it.
 
@@ -271,7 +276,7 @@ Once you're happy with the switch, delete `logger-switch.dump`, or keep it somew
 
    ```bash
    docker compose down
-   sed -i.bak -e '/^COMPOSE_FILE=/d' -e '/^COMPOSE_PATH_SEPARATOR=/d' .env && rm .env.bak
+   sed -i.bak -e '/^COMPOSE_FILE=/d' -e '/^COMPOSE_PATH_SEPARATOR=/d' .env && rm -f .env.bak
    ```
 
 3. Restore, with the same block as in step 4 above. The official images' `pgdata` volume still
@@ -280,9 +285,9 @@ Once you're happy with the switch, delete `logger-switch.dump`, or keep it somew
 
    If it stops, the bot hasn't started. Fix the cause and paste the same block again; it is safe to
    repeat. Don't start the bot on the official images until it succeeds: until then `pgdata` holds
-   only the older data from before you switched to DHI. To give up and stay on DHI instead, run the two commands in
-   step 3 of switching to DHI (and its override note, if you have one), then `docker compose up -d`:
-   the DHI data is untouched.
+   only the older data from before you switched to DHI. To give up and stay on DHI instead, run the
+   two commands in step 3 of switching to DHI (and its override note, if you have one), then
+   `docker compose up -d`: the DHI data is untouched.
 
 Again, delete `logger-switch.dump` or keep it somewhere safe once you're happy.
 
