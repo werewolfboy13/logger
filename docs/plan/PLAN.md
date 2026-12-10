@@ -115,6 +115,11 @@ file people download.
     Discord connection, and the restart policy brings it back.
 13. **Redis persistence:** none. No volume, and a read-only container. The caches refill after a
     restart.
+14. **Published image base:** `dhi.io/node:26` (runtime) and `dhi.io/node:26-dev` (build). The owner
+    accepted on 2026-12-09 that publishing an image built on DHI is allowed (Open checks, "DHI
+    redistribution").
+15. **Node version:** `package.json` requires Node 26 or newer (`"engines": { "node": ">=26" }`),
+    the version the image runs, also when running without Docker.
 
 ## Open checks
 
@@ -131,22 +136,34 @@ of them.
     under the Apache 2.0 license. Any developer can pull and use hardened images from Docker Hub at
     no cost, with no usage restrictions or paywalled catalog access"
     ([docker.com/products/hardened-images](https://www.docker.com/products/hardened-images/)).
-  - Docker's Terms of Service (effective 2026-08-26): "users may redistribute Docker Images made
-    available in Docker Hub at no cost, to third parties but solely when bundled with or
-    incorporated into its own software products, and not on a standalone basis"
+  - Docker's Terms of Use for Website and Services ("Effective as of: August 26, 2026") define the
+    term: "“Docker Image” means a container image, manifest, index, or other artifact hosted on or
+    distributed through Docker Hub", where "“Docker Hub” means Docker’s container image registry
+    service available at hub.docker.com". The redistribution clause: "Notwithstanding the
+    foregoing, users may redistribute Docker Images made available in Docker Hub at no cost, to
+    third parties but solely when bundled with or incorporated into its own software products, and
+    not on a standalone basis, and solely in accordance with these Terms"
     ([docker.com/legal/docker-terms-service](https://www.docker.com/legal/docker-terms-service/)).
-    The Subscription Service Agreement has the same clause
+  - The Docker Subscription Service Agreement ("Last updated on August 26, 2026"), which governs
+    paid subscriptions bought with an Order Form, words it differently: "Notwithstanding the
+    foregoing, Customer may redistribute Docker Images to third parties but solely when bundled
+    with or incorporated into its own software products, and not on a standalone basis, and solely
+    in accordance with the terms of this Agreement, including the restrictions in Section 3
+    herein". It has no "made available in Docker Hub at no cost", and "Docker Images" appears only
+    in that sentence, undefined
     ([docker.com/legal/docker-subscription-service-agreement](https://www.docker.com/legal/docker-subscription-service-agreement/)).
   - The catalog's `LICENSE.txt` covers only the image definitions, patches and build scripts
     (Apache 2.0) ([docker-hardened-images/catalog](https://github.com/docker-hardened-images/catalog));
     the software inside keeps its own licences (Node.js MIT, Debian packages).
   - My reading: `werewolfboy13/logger` incorporates the DHI Node image as the base of our own
-    software, which is the case the Terms allow; republishing the DHI images on their own would
-    not be. Not legal advice; the owner may want to confirm before the first public push.
-  - Gaps in that reading: I found no definition of "Docker Images" in either document, and the
-    Terms clause speaks of images "made available in Docker Hub", while our base is pulled from
-    `dhi.io`. The Apache 2.0 statements above cover DHI directly, so I read the Terms as the
-    narrower of the two, not as a bar; the owner decides.
+    software, which is the case the redistribution clauses allow; republishing the DHI images on
+    their own would not be. Not legal advice.
+  - The gap in that reading: the Terms define "Docker Image" as an artifact "hosted on or
+    distributed through Docker Hub" (hub.docker.com), and our base is pulled from `dhi.io`. Whether
+    `dhi.io` counts as distribution through Docker Hub isn't stated in either document. The Apache
+    2.0 statements above speak about DHI directly.
+  - **Owner's decision (2026-12-09):** publishing the DHI-based image is accepted as allowed. The
+    published `werewolfboy13/logger` image is built on `dhi.io/node` (Decision 14).
 - **Postgres data path. Answer: mount the named volume at `/var/lib/postgresql` for both images;
   the data folder inside differs.**
   - Official `postgres:18`: `PGDATA=/var/lib/postgresql/18/docker`, `VOLUME /var/lib/postgresql`
@@ -184,7 +201,8 @@ of them.
   - Today the Dockerfile uses floating tags (`dhi.io/node:26`), so every CI build picks up the
     latest patched base; a scheduled rebuild (for example weekly `:edge`) covers base-image fixes
     between merges. Postgres and Redis are pinned by digest in the compose files and need Renovate
-    (or a manual bump on each release) to move.
+    (or a manual bump on each release) to move. Until update tooling is set up, the compose files
+    say their digests are bumped by hand on each release.
 
 ## Phases
 
@@ -285,7 +303,8 @@ command, plus bigger archives as an instance limit (`ARCHIVE_MAX_MESSAGES`). Det
 - Removed from the `selfhost` version: `version:`, `links:`, the published 5432 and 6379 ports, and
   the bind mounts.
 - One-off commands run through the image:
-  `docker compose run --rm logger node src/miscellaneous/setslashcmds.js [--scope guild --guild-id …]`.
+  `docker compose run --rm logger node src/miscellaneous/setslashcmds.js [--scope guild]`, with the
+  server in `INIT_COMMANDS_GUILD_ID` (the script's `--guild-id` is ignored until step 6).
 - `compose.dhi.yaml` swaps in the DHI Postgres and Redis images, with their users, data paths and
   health checks.
 

@@ -52,21 +52,48 @@ You need Docker Engine 25 or newer with the Compose plugin (`docker version`,
    ```bash
    # Everywhere (global commands can take a while to appear):
    docker compose run --rm --no-deps logger node src/miscellaneous/setslashcmds.js
-   # Or in one server only, which is instant:
-   docker compose run --rm --no-deps logger node src/miscellaneous/setslashcmds.js --scope guild --guild-id YOUR_SERVER_ID
+   # Or in one server only, which is instant (YOUR_SERVER_ID is the server's ID):
+   docker compose run --rm --no-deps -e INIT_COMMANDS_GUILD_ID=YOUR_SERVER_ID logger node src/miscellaneous/setslashcmds.js --scope guild
    ```
+
+   For the one-server form you can instead set `INIT_COMMANDS_GUILD_ID` in `.env` and leave out the
+   `-e`. Server scope also registers the owner-only commands; global scope doesn't. Either way, check
+   that the output ends with "Globally set N slash commands successfully" or "Guild set N slash
+   commands successfully": the script exits without an error code even when Discord refuses the
+   commands (for example with an empty or wrong server ID). Don't use the script's `--guild-id`
+   option: it is ignored for now.
 
 6. Invite the bot. Replace `CLIENT_ID` with the application ID from the portal's
    **General Information** page:
 
    ```
-   https://discord.com/oauth2/authorize?client_id=CLIENT_ID&scope=bot+applications.commands&permissions=537218176
+   https://discord.com/oauth2/authorize?client_id=CLIENT_ID&scope=bot+applications.commands&permissions=537218192
    ```
 
-   That asks for View Channels, Send Messages, Embed Links, Read Message History, Use External
-   Emojis, View Audit Log and Manage Webhooks (logs are sent through webhooks). To also log which
-   invite a member joined with, use `permissions=537218224`, which adds Manage Channels and Manage
-   Server: Discord shares invite details only with those.
+   `537218192` is the sum of these permissions:
+
+   | Permission | Value | Why |
+   | --- | ---: | --- |
+   | Manage Channels | 16 | `/logbots`, `/stoplogging` and `/ignorechannel` refuse to run without it |
+   | View Audit Log | 128 | Who did what: bans, kicks, deletions, role changes |
+   | View Channels | 1,024 | See the channels it logs |
+   | Send Messages | 2,048 | Required in the log channel by `/setup` |
+   | Embed Links | 16,384 | Required in the log channel by `/setup` |
+   | Read Message History | 65,536 | Required in the log channel by `/setup` |
+   | Use External Emojis | 262,144 | Required in the log channel by `/setup` |
+   | Manage Webhooks | 536,870,912 | Logs are sent through webhooks |
+
+   Manage Channels can be left out of the invite and granted instead as a channel permission in
+   the channels where you use those three commands.
+
+   To also log which invite a member joined with, use `permissions=537218224`: that adds Manage
+   Server (32), because Discord shares a server's invites only with members that have it (and
+   announces new invites only to those with Manage Channels).
+
+   Attach Files (32,768) isn't included. The bot sends files (bulk-delete logs, `/archive`) only
+   through its webhooks and slash command replies, and upstream's invite didn't ask for it either.
+   This hasn't been tested against Discord yet: if those files don't appear, add it with
+   `537250960` (or `537250992` with Manage Server).
 
 7. In your server, run `/setup` in the channel that should receive the logs.
 
@@ -77,6 +104,10 @@ git clone https://github.com/werewolfboy13/logger && cd logger
 cp env.example .env        # and fill it in as above
 docker compose up -d --build
 ```
+
+Build from a clean checkout. The build copies everything under `src/` that isn't excluded in
+`.dockerignore`, so a stray local file there (notes, a config with secrets) would end up in the
+image. `git status --ignored src` shows anything that isn't part of the repository.
 
 The image builds on [Docker Hardened Images](https://docs.docker.com/dhi/) by default, which needs a
 free Docker account and `docker login dhi.io`. Without one, use the official Node images instead by
@@ -194,28 +225,60 @@ unpinned `postgres` image with its data in `./pgdata`. That folder may be from a
 major version, which Postgres 18 can't start on, so move the data with a dump instead of reusing the
 folder:
 
-1. In the old folder, with the old compose file, dump the database. First pin the old file's
-   Postgres to the version that wrote the data: an unpinned `postgres` would now pull 18, which
-   can't open an older folder.
+On Linux, the old `pgdata` and `redisdata` folders belong to the database containers' users, so
+reading or deleting them needs `sudo` (the commands below show it). Docker Desktop on macOS and
+Windows doesn't need it.
+
+1. In the old folder, with the old compose file, stop the bot and dump the database. First pin
+   the old file's Postgres to the version that wrote the data: an unpinned `postgres` would now
+   pull 18, which can't open an older folder.
 
    ```bash
-   cat pgdata/PG_VERSION      # for example 16
+   sudo cat pgdata/PG_VERSION      # for example 16 (plain `cat` on macOS)
    # In docker-compose.yml, change "image: postgres" to "image: postgres:16" (that number).
-   docker compose up -d postgres
+   docker compose stop loggerbot
+   docker compose up -d --wait postgres
    docker compose exec -T postgres pg_dump -U YOUR_PGUSER -d YOUR_PGDATABASE -Fc > logger.dump
+   docker compose exec -T postgres pg_restore --list < logger.dump > /dev/null && echo "Dump OK"
+   ```
+
+   Go on only when it prints `Dump OK`. Then stop the old stack:
+
+   ```bash
    docker compose down
    ```
 
+   If Compose refuses the old `.env` because of the lines starting with `--`, put a `#` in front of
+   each of them.
+
 2. Set up the new stack as in the quick start, but copy `BOT_TOKEN`, `PGUSER`, `PGPASSWORD`,
    `PGDATABASE` and, above all, **the old `AES_KEY`** from the old `.env`. Add a `REDIS_PASSWORD`.
+   Don't start it yet, and copy `logger.dump` next to the new `compose.yaml`.
 
-3. Start only Postgres, restore, then start everything:
+3. Start only Postgres, restore, and only then start the bot. Paste this as one block: the `&&`s
+   stop it at the first failure, so the bot doesn't start on an empty database.
 
    ```bash
-   docker compose up -d postgres
-   docker compose exec -T postgres pg_restore -U YOUR_PGUSER -d YOUR_PGDATABASE --no-owner < logger.dump
+   docker compose up -d --wait postgres &&
+   docker compose exec -T postgres pg_restore -U YOUR_PGUSER -d YOUR_PGDATABASE --clean --if-exists --no-owner < logger.dump &&
    docker compose up -d
    ```
 
-4. Once the bot works, the old `pgdata` and `redisdata` folders can be deleted. The service is now
-   called `logger` (it was `loggerbot`).
+   **The bot must not start before the restore has succeeded.** On its first start it fills the
+   empty database with default settings for every server it is in, and a restore without
+   `--clean` would then fail on those rows.
+
+   If `pg_restore` printed errors, nothing else was started. Fix the cause and paste the same block
+   again: `--clean --if-exists` first drops whatever an earlier attempt (or a bot start) left
+   behind, so it is safe to repeat. If the bot did start before a successful restore, run
+   `docker compose stop logger` first, then the block. `logger.dump` and the old folder are
+   untouched either way.
+
+4. Once the bot works and your servers' settings are back, the old folders can be deleted (in
+   the old folder):
+
+   ```bash
+   sudo rm -rf pgdata redisdata    # without sudo on macOS
+   ```
+
+   The service is now called `logger` (it was `loggerbot`).

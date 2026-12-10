@@ -12,15 +12,15 @@
 
 services:
   postgres:
-    # dhi.io/postgres:18, pinned by digest (the multi-platform index).
+    # dhi.io/postgres:18, pinned by digest (the multi-platform index), bumped by hand on each release.
     image: dhi.io/postgres:18@sha256:fee58cb16a92cd44da1d1b049d95f4e2eca19aeab1963f88867849b16cfd7033
     volumes:
       # DHI's documentation also says to mount the parent of PGDATA.
       - pgdata-dhi:/var/lib/postgresql
 
   redis:
-    # dhi.io/redis:8, pinned by digest (the multi-platform index). It runs as uid 65532 and has no
-    # shell, so the health check stays in exec form.
+    # dhi.io/redis:8, pinned by digest (the multi-platform index), bumped by hand on each release.
+    # It runs as uid 65532 and has no shell, so the health check stays in exec form.
     image: dhi.io/redis:8@sha256:e7223adb470c19cd09f0e30ec08761efb31be16bff59449fd67fa0a756b824d6
     # The image's own config file comes first; the options after it override it.
     command:
