@@ -1,10 +1,14 @@
 # Optional override: run Postgres and Redis on Docker Hardened Images instead of the official images.
 # Needs `docker login dhi.io` (a free Docker account).
 #
-#   docker compose -f compose.yaml -f compose.dhi.yaml up -d
+# Add these two lines to .env, so that every docker compose command (updates included) uses it:
 #
-# Or add COMPOSE_PATH_SEPARATOR=: and COMPOSE_FILE=compose.yaml:compose.dhi.yaml to .env and use plain
-# `docker compose` (docs/SELFHOST.md shows how to switch without losing data).
+#   COMPOSE_PATH_SEPARATOR=:
+#   COMPOSE_FILE=compose.yaml:compose.dhi.yaml
+#
+# To switch an existing install without losing data, follow docs/SELFHOST.md. Passing
+# `-f compose.yaml -f compose.dhi.yaml` instead works too, but then every later command needs the
+# same flags: a plain `docker compose up -d` would go back to the official images.
 #
 # DHI Postgres keeps its data in a different folder (/var/lib/postgresql/18/data) and runs as a
 # different user (uid 70) from the official image, so it uses its own volume, `pgdata-dhi`.

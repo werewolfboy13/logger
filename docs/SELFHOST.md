@@ -155,7 +155,8 @@ a newer `compose.dhi.yaml` too if you use the Docker Hardened Images databases).
 
 ## Backups
 
-Everything worth keeping is in Postgres, in the `pgdata` volume. Redis holds only a cache.
+Everything worth keeping is in Postgres, in the `pgdata` volume (`pgdata-dhi` if you switched to the
+Docker Hardened Images databases below). Redis holds only a cache.
 
 `docker compose down` keeps the volume. **`docker compose down -v` deletes it, and with it every
 server's settings.**
@@ -206,7 +207,8 @@ use `logger` as the Postgres user and database; put yours in if you changed `PGU
    `docker compose start logger` and look at the error.
 
 3. Stop the stack, and record the switch in `.env`, so that every later `docker compose` command
-   (updates included) uses the DHI images:
+   (updates included) uses the DHI images. If you have a `compose.override.yaml`, add
+   `:compose.override.yaml` to the end of the `COMPOSE_FILE` line afterwards, or it stops loading:
 
    ```bash
    docker compose down
@@ -226,7 +228,7 @@ use `logger` as the Postgres user and database; put yours in if you changed `PGU
 
    If it stops, the bot hasn't started. Fix the cause and paste the same block again; it is safe to
    repeat. To give up instead, run the two commands in step 2 of switching back, then
-   `docker compose up -d`: the official images' data is untouched.
+   `docker compose up -d`: the official images' data is untouched by a failed switch to DHI.
 
 ### Switching back to the official images
 
@@ -241,8 +243,14 @@ use `logger` as the Postgres user and database; put yours in if you changed `PGU
    sed -i.bak -e '/^COMPOSE_FILE=/d' -e '/^COMPOSE_PATH_SEPARATOR=/d' .env && rm .env.bak
    ```
 
-3. Restore, exactly as in step 4 above. The official images' `pgdata` volume still holds the data
-   from before the first switch; the restore replaces it with this newer backup.
+3. Restore, with the same block as in step 4 above. The official images' `pgdata` volume still
+   holds the data from when you last switched to DHI; the restore replaces it with this newer
+   backup.
+
+   If it stops, the bot hasn't started. Fix the cause and paste the same block again; it is safe to
+   repeat. Don't start the bot on the official images until it succeeds: a restore that failed
+   partway leaves `pgdata` incomplete. To give up and stay on DHI instead, run the two commands in
+   step 3 of switching to DHI, then `docker compose up -d`: the DHI data is untouched.
 
 ## Running without Docker
 
