@@ -1801,12 +1801,15 @@ test('credit: a stale-copy change first seen on the second look is not taken whe
   const { old, updated } = client.actions.ChannelUpdate.handle(rawChannel({ permission_overwrites: [{ id: '500', type: 0, allow: migrated, deny: String(P.AddReactions) }] }))
   const change = overwriteChange(T0 - 100, '401', [migratedAllow, denied])
   const removal = { ...removalOf(T0 - 100, '401', String(P.ViewChannel)), options: { id: '100', type: '0', role_name: '@everyone' }, changes: [{ key: 'id', old_value: '100' }, { key: 'type', old_value: 0 }, { key: 'allow', old_value: String(P.ViewChannel) }, { key: 'deny', old_value: '0' }] }
-  for (const failing of [false, true]) {
+  // 'change only': nothing fails and the removal entry never comes, so A is credited through the
+  // change as a fallback. This pins that the change really is a fallback here, which the gate then holds.
+  for (const run of ['no failure', 'change only', 'failing']) {
     const clocks = [T0 + 10, T0 + 10, T0 + 3010, T0 + 3010]
-    failingAudit(guild, clock => clock >= T0 + 2000 ? [change, removal] : [], clocks, (clock, type) => failing && clock > T0 + 2000 && type === AuditLogEvent.ChannelOverwriteDelete)
+    const page = run === 'change only' ? [change] : [change, removal]
+    failingAudit(guild, clock => clock >= T0 + 2000 ? page : [], clocks, (clock, type) => run === 'failing' && clock > T0 + 2000 && type === AuditLogEvent.ChannelOverwriteDelete)
     const send = recorder()
     await load('channelUpdate').createHandler({ client: clientFor(client), ...deps(send, { now: () => T0 }) })(old, updated)
-    assert.match(idOf(send.sent[0]), failing ? /Unknown/ : /User = 401/, `failing ${failing}`)
+    assert.match(idOf(send.sent[0]), run === 'failing' ? /Unknown/ : /User = 401/, run)
     assert.equal(clocks.length, 0, 'both types fetched on both looks')
   }
 })
