@@ -13,6 +13,8 @@
 **/.env
 **/.env.*
 **/.DS_Store
+# macOS metadata files (._name) from exFAT/FAT32 drives: they look like .js files to the loader.
+**/._*
 
 # Files .gitignore keeps out of the repository, which would otherwise get in through src/ or test/.
 # Keep this in step with .gitignore. Untracked files not listed here still get in, so build

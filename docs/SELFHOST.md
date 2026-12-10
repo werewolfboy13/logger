@@ -249,12 +249,16 @@ many network shares, also can't keep files readable only by you, so `.env` and t
 be readable by other users even when a backup succeeds.
 
 If the logger folder is on such a drive or share, move the whole folder, with its hidden `.env`, to
-your home folder, then make the secrets private again (those drives don't keep that setting). If
-`~/logger` is a link to that folder, remove the link first (`rm ~/logger`). Edit the block before
-pasting it: put the folder's current path in the first line, in quotes (to see the path, drag the
-folder onto the terminal window), and add the name of each `.dump` file you moved to the end of the
-last line. If the folder isn't called `logger`, use its real name in the second line, in quotes if
-it has spaces (`cd ~/"My Bot"`). Then paste it as one block:
+your home folder, then make the secrets private again (those drives don't keep that setting). If it
+is a clone (Building from source), don't move it: clone again into your home folder as in Building
+from source, copy `.env` and any `.dump` files across from the old folder, run `chmod 600` on each
+copied file, then delete the old folder from the drive (files moved off these drives can't be read
+by the image build). If `~/logger` is a link to that folder (`ls -ld ~/logger` shows `->`), remove
+the link first (`rm ~/logger`). Edit the block before pasting it: type the folder's current path
+inside the quotes on the first line, or delete `"/path/to/logger"`, quotes included, and put in its
+place what the terminal types when you drag the folder onto its window. Add the name of each `.dump`
+file you moved to the end of the last line. If the folder isn't called `logger`, use its real name
+in the second line, in quotes if it has spaces (`cd ~/"My Bot"`). Then paste it as one block:
 
 ```bash
 command mv "/path/to/logger" ~/ &&
@@ -265,17 +269,10 @@ command mv "/path/to/logger" ~/ &&
 If the `mv:` line says `Directory not empty`, a different `~/logger` already exists and nothing was
 moved: check what it is, rename it (to a name that doesn't exist yet), and paste the block again. If
 the `mv:` line says `No such file or directory`, the path in the first line is wrong and nothing was
-moved: fix it and paste the block again. If instead `cd` or `chmod` reports an error, the folder was
-moved: fix that line and run it and the lines after it, not the whole block. If the `mv:` line says
-`are identical` or `cannot overwrite non-directory`, `~/logger` is still a link to the folder and
-nothing was moved: remove the link (`rm ~/logger`) and paste the block again.
-
-If the moved folder is a clone (Building from source), also run this in it, or `git pull` will fail
-on file modes and macOS's `._` files that the drive added:
-
-```bash
-git config core.fileMode false && find . -name '._*' -type f -delete
-```
+moved: fix it and paste the block again. If the `mv:` line says `are identical`, `cannot overwrite
+non-directory` or `Not a directory`, `~/logger` is a link and nothing was moved: remove the link
+(`rm ~/logger`) and paste the block again. If instead `cd` or `chmod` reports an error, the folder
+was moved: fix that line and run it and the lines after it, not the whole block.
 
 Delete any leftover `.part` file. If you copied the folder instead (a file manager does that between
 drives), delete the old folder from the drive and empty the Trash: its `.env` holds your secrets. The
