@@ -15,7 +15,8 @@ is needed to run it.
 
 You need Docker Engine 25 or newer with the Compose plugin (`docker version`,
 `docker compose version`). Node isn't needed. On Windows, run the commands in this guide in WSL or
-Git Bash: PowerShell's `>` and `<` corrupt the binary database dumps.
+Git Bash: PowerShell can't pass the binary database dumps through `<`, and Windows PowerShell 5.1's
+`>` corrupts them.
 
 1. Make a folder and download the two files:
 
@@ -23,8 +24,10 @@ Git Bash: PowerShell's `>` and `<` corrupt the binary database dumps.
    mkdir logger && cd logger
    curl -fsSLO https://raw.githubusercontent.com/werewolfboy13/logger/development/compose.yaml
    curl -fsSL -o .env https://raw.githubusercontent.com/werewolfboy13/logger/development/env.example
-   chmod 600 .env             # it will hold the bot token and passwords
+   chmod 600 .env
    ```
+
+   `chmod 600` makes `.env` readable only by you: it will hold the bot token and passwords.
 
 2. Create the bot in the [Discord developer portal](https://discord.com/developers/applications):
    - **New Application**, then **Bot**. Copy the token (**Reset Token**).
@@ -45,9 +48,11 @@ Git Bash: PowerShell's `>` and `<` corrupt the binary database dumps.
 
    ```bash
    docker compose up -d
-   docker compose ps          # all three should become "healthy" (the bot within ~2 minutes)
+   docker compose ps
    docker compose logs -f logger
    ```
+
+   In `docker compose ps`, all three should become "healthy" (the bot within about 2 minutes).
 
 5. Invite the bot. Replace `CLIENT_ID` with the application ID from the portal's
    **General Information** page:
@@ -83,11 +88,16 @@ Git Bash: PowerShell's `>` and `<` corrupt the binary database dumps.
 
 6. Register the slash commands (once, and again after an update that changes them):
 
+   Everywhere (global commands can take a while to appear):
+
    ```bash
-   # Everywhere (global commands can take a while to appear):
    docker compose run --rm --no-deps logger node src/miscellaneous/setslashcmds.js
-   # Or in one server only, which is instant (YOUR_SERVER_ID is the server's ID; the bot must
-   # already be in that server):
+   ```
+
+   Or in one server only, which is instant. `YOUR_SERVER_ID` is the server's ID, and the bot must
+   already be in that server:
+
+   ```bash
    docker compose run --rm --no-deps -e INIT_COMMANDS_GUILD_ID=YOUR_SERVER_ID logger node src/miscellaneous/setslashcmds.js --scope guild
    ```
 
@@ -104,9 +114,11 @@ Git Bash: PowerShell's `>` and `<` corrupt the binary database dumps.
 
 ```bash
 git clone https://github.com/werewolfboy13/logger && cd logger
-cp env.example .env && chmod 600 .env   # and fill it in as above
+cp env.example .env && chmod 600 .env
 docker compose up -d --build
 ```
+
+Fill in `.env` as in the quick start before the last command.
 
 Build from a clean checkout. The build copies everything under `src/` that isn't excluded in
 `.dockerignore`, so a stray local file there (notes, a config with secrets) would end up in the
@@ -155,7 +167,7 @@ docker compose exec -T postgres pg_dump -U logger -d logger -Fc > logger-$(date 
 
 Keep a copy of `AES_KEY` with the backups: the stored messages in them can't be read without it.
 
-Restore into a running stack:
+Restore into a running stack (use your backup's file name):
 
 ```bash
 docker compose stop logger
@@ -167,21 +179,52 @@ docker compose start logger
 
 `compose.dhi.yaml` swaps both for their Docker Hardened Images versions (needs `docker login dhi.io`).
 The DHI Postgres uses its own volume, `pgdata-dhi`, because it keeps its files in a different folder
-and as a different user, so switching in either direction starts with an empty database. Back up
-first (see [Backups](#backups)), then start only the databases, restore, and only then the bot. Paste
-it as one block, so a failed restore stops it before the bot starts on an empty database:
+and as a different user. So switching moves the data with a backup and a restore. The commands below
+use `logger` as the Postgres user and database; put yours in if you changed `PGUSER` or `PGDATABASE`.
+
+1. Stop the bot, so nothing is written after the backup, and back up:
+
+   ```bash
+   docker compose stop logger
+   docker compose exec -T postgres pg_dump -U logger -d logger -Fc > logger-to-dhi.dump && \
+     docker compose exec -T postgres pg_restore -f /dev/null < logger-to-dhi.dump && echo "Dump OK"
+   ```
+
+   Go on only when it prints `Dump OK`.
+
+2. Stop the stack, and record the switch in `.env`, so that every later `docker compose` command
+   (updates included) uses the DHI images:
+
+   ```bash
+   docker compose down
+   printf 'COMPOSE_PATH_SEPARATOR=:\nCOMPOSE_FILE=compose.yaml:compose.dhi.yaml\n' >> .env
+   ```
+
+   `COMPOSE_PATH_SEPARATOR=:` makes the same `COMPOSE_FILE` line work on Linux, macOS and Windows.
+
+3. Start only the databases, restore, and only then the bot. Paste it as one block: the `&&`s stop it
+   at the first failure, so the bot doesn't start on an empty database.
+
+   ```bash
+   docker compose up -d --wait postgres redis && \
+     docker compose exec -T postgres pg_restore -U logger -d logger --clean --if-exists --no-owner < logger-to-dhi.dump && \
+     docker compose up -d
+   ```
+
+   If it stops, the bot hasn't started. Fix the cause and paste the same block again; it is safe to
+   repeat. To give up instead, remove the two lines from `.env` (step 2 of switching back) and run
+   `docker compose up -d`: the official images' data is untouched.
+
+To switch back, do the same three steps with these changes: name the dump `logger-from-dhi.dump`
+(in steps 1 and 3), and in step 2 remove the two lines from `.env` instead of adding them:
 
 ```bash
 docker compose down
-export COMPOSE_FILE=compose.yaml:compose.dhi.yaml
-docker compose up -d --wait postgres redis && \
-  docker compose exec -T postgres pg_restore -U logger -d logger --clean --if-exists --no-owner < logger-2026-12-01.dump && \
-  docker compose up -d
+sed -i.bak -e '/^COMPOSE_FILE=/d' -e '/^COMPOSE_PATH_SEPARATOR=/d' .env
 ```
 
-To keep using them, set `COMPOSE_FILE=compose.yaml:compose.dhi.yaml` in `.env` (on Windows the
-separator is `;`). To switch back, back up again and run the same block with `unset COMPOSE_FILE`
-in place of the `export` line (and remove it from `.env`).
+The official images' `pgdata` volume still holds the data from before the switch; the restore
+replaces it with the newer backup.
 
 ## Running without Docker
 
@@ -189,10 +232,16 @@ You need Node 26, Postgres 14 or newer, and Redis.
 
 ```bash
 git clone https://github.com/werewolfboy13/logger && cd logger
-cp env.example .env && chmod 600 .env   # set PGHOST=localhost and REDIS_HOST=localhost
+cp env.example .env && chmod 600 .env
 npm ci --omit=dev
-node src/miscellaneous/setslashcmds.js   # register the slash commands (once)
-node index.js                            # runs in the foreground
+```
+
+Fill in `.env` with `PGHOST=localhost` and `REDIS_HOST=localhost`. Register the slash commands (once,
+and again after an update that changes them), then start the bot, which runs in the foreground:
+
+```bash
+node src/miscellaneous/setslashcmds.js
+node index.js
 ```
 
 The bot creates its tables on start. Run it under a supervisor (systemd, pm2) that restarts it: it
@@ -242,20 +291,27 @@ Windows doesn't need it.
 
 1. In the old folder, with the old compose file, stop the bot and dump the database. Current
    Compose refuses upstream's old `.env` because of its lines starting with `--`: put a `#` in front
-   of each of them first. First pin
-   the old file's Postgres to the version that wrote the data: an unpinned `postgres` would now
-   pull 18, which can't open an older folder.
+   of each of them first.
+
+   Then pin the old file's Postgres to the version that wrote the data: an unpinned `postgres` would
+   now pull 18, which can't open an older folder. This shows the version (use plain `cat` on macOS):
 
    ```bash
-   sudo cat pgdata/PG_VERSION      # for example 16 (plain `cat` on macOS)
-   # In docker-compose.yml, change "image: postgres" to "image: postgres:16" (that number).
+   sudo cat pgdata/PG_VERSION
+   ```
+
+   In `docker-compose.yml`, change `image: postgres` to that version, for example
+   `image: postgres:16`. Then stop the bot and dump:
+
+   ```bash
    docker compose stop loggerbot
    docker compose up -d --wait postgres
    docker compose exec -T postgres pg_dump -U YOUR_PGUSER -d YOUR_PGDATABASE -Fc > logger.dump && \
      docker compose exec -T postgres pg_restore -f /dev/null < logger.dump && echo "Dump OK"
    ```
 
-   Go on only when it prints `Dump OK` (the check reads the whole dump, so a cut-off file fails it). Then stop the old stack:
+   Go on only when it prints `Dump OK`. The check reads the whole dump, so a cut-off file fails it.
+   Then stop the old stack:
 
    ```bash
    docker compose down
@@ -284,11 +340,11 @@ Windows doesn't need it.
    `docker compose stop logger` first, then the block. `logger.dump` and the old folder are
    untouched either way.
 
-4. Once the bot works and your servers' settings are back, the old folders can be deleted (in
-   the old folder):
+4. Once the bot works and your servers' settings are back, the old folders can be deleted. In the
+   old folder (without `sudo` on macOS):
 
    ```bash
-   sudo rm -rf pgdata redisdata    # without sudo on macOS
+   sudo rm -rf pgdata redisdata
    ```
 
    The service is now called `logger` (it was `loggerbot`).

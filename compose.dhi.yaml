@@ -3,7 +3,8 @@
 #
 #   docker compose -f compose.yaml -f compose.dhi.yaml up -d
 #
-# Or set COMPOSE_FILE=compose.yaml:compose.dhi.yaml in .env and use plain `docker compose`.
+# Or add COMPOSE_PATH_SEPARATOR=: and COMPOSE_FILE=compose.yaml:compose.dhi.yaml to .env and use plain
+# `docker compose` (docs/SELFHOST.md shows how to switch without losing data).
 #
 # DHI Postgres keeps its data in a different folder (/var/lib/postgresql/18/data) and runs as a
 # different user (uid 70) from the official image, so it uses its own volume, `pgdata-dhi`.
