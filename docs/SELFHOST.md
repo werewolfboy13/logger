@@ -235,10 +235,13 @@ hard links, which USB drives formatted exFAT or FAT32 and some network shares do
 it stops with an `ln` error and `Backup failed, nothing kept`. Those drives also can't keep `.env`
 and the backups readable only by you. If your logger folder is on one, make a new one in your home
 folder (step 1 of the quick start, or the clone block in Building from source), copy `.env` (it is
-hidden, so copy it by name) and any `.dump` files across from the old folder, run `chmod 600` on
-each of them, and start the bot from the new folder as you normally do. Delete the old folder from
-the drive only once the bot is healthy there, then empty the Trash: its `.env` holds your secrets.
-`compose.yaml` names the project, so the new folder uses the same database.
+hidden, so copy it by name), any `.dump` files and any compose files you added across from the old
+folder, run `chmod 600` on the copied `.env` and dumps, and start the bot from the new folder as you
+normally do. Delete the old folder from the drive only once `docker compose ps` in the new folder
+shows the bot healthy, and empty the Trash before unplugging the drive. That hides the files but
+doesn't wipe them: if the drive will leave your hands, reset the bot token in the Discord developer
+portal and erase the drive with an option that overwrites it. `compose.yaml` names the project, so
+the new folder uses the same database.
 
 Copy backups to a drive only as an extra copy: anyone who has the drive can read them.
 
