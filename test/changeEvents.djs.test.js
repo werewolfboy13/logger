@@ -359,7 +359,7 @@ test('a channel lock during a burst of bans is still found: the lookup fetches o
   assert.match(idOf(send.sent[0]), /User = 401/)
 })
 
-test('server: a rename on a server whose widget was already on shows only the name (null to true is no change)', async () => {
+test('server: a rename on a server whose widget was already on shows only the name (null to true, not in the entry, is not shown)', async () => {
   const { client, guild } = setup()
   const [oldGuild, newGuild] = emitted(client, Events.GuildUpdate, () => client.actions.GuildUpdate.handle({ id: '100', name: 'New', widget_enabled: true }))
   assert.equal(oldGuild.widgetEnabled, null)
@@ -1288,4 +1288,23 @@ test('server: a rename after a start, whose entry also turns the widget on, show
   const send = recorder()
   await load('guildUpdate').createHandler(deps(send, { now: () => T0 }))(oldGuild, newGuild)
   assert.deepEqual(fieldsOf(send.sent[0]), { Name: '► Now: **New**\n► Was: **G**', 'Widget Enabled': '► Now: **Enabled**\n► Was: **Disabled**' })
+})
+
+test('server: a known widget turned off shows it was on', async () => {
+  const { client, guild } = setup(undefined, { widget_enabled: true, widget_channel_id: null })
+  const [oldGuild, newGuild] = emitted(client, Events.GuildUpdate, () => client.actions.GuildUpdate.handle({ id: '100', widget_enabled: false, widget_channel_id: null }))
+  fakeAudit(guild, () => [entryOf(T0 - 100, '401', AuditLogEvent.GuildUpdate, '100', [{ key: 'widget_enabled', old_value: true, new_value: false }])], [T0 + 10, T0 + 3010])
+  const send = recorder()
+  await load('guildUpdate').createHandler(deps(send, { now: () => T0 }))(oldGuild, newGuild)
+  assert.deepEqual(fieldsOf(send.sent[0]), { 'Widget Enabled': '► Now: **Disabled**\n► Was: **Enabled**' })
+})
+
+// A create entry's side Discord sent as null is none, as one it left out.
+test('a created overwrite is credited to its entry, which lists the deny as null', async () => {
+  const { client, guild } = setup([rawChannel()])
+  const { old, updated } = client.actions.ChannelUpdate.handle(rawChannel({ permission_overwrites: [{ id: '500', type: 0, allow: String(P.ViewChannel), deny: '0' }] }))
+  fakeAudit(guild, () => [{ at: T0 - 100, user_id: '401', action_type: AuditLogEvent.ChannelOverwriteCreate, target_id: '600', options: mods, changes: [{ key: 'allow', new_value: String(P.ViewChannel) }, { key: 'deny', new_value: null }] }], [T0 + 10, T0 + 3010])
+  const send = recorder()
+  await load('channelUpdate').createHandler({ client: clientFor(client), ...deps(send, { now: () => T0 }) })(old, updated)
+  assert.match(idOf(send.sent[0]), /User = 401/)
 })

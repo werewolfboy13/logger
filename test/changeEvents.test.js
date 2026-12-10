@@ -768,7 +768,7 @@ test('a removed overwrite for a role that still exists, or for a member, is stil
   assert.deepEqual(send.sent[0].embeds[0].fields.filter(f => f.name === 'Overwrite Removed').map(f => f.value), ['For: role Mods', 'For: member <@u9>'])
 })
 
-test('a server update from an unknown widget setting (null) to on is not shown', async () => {
+test('a server update from an unknown widget setting (null) to on is not shown without an entry turning it on', async () => {
   const send = recorder()
   const find = entries({ executor: user('mod') })
   await load('guildUpdate').createHandler({ send, findEntry: find, wait: noWait })(serverWith({ widgetEnabled: null }), serverWith({ widgetEnabled: true, name: 'H' }))

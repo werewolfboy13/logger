@@ -118,6 +118,9 @@ function createHandler ({ send, findEntry = findAuditEntry, wait = ms => new Pro
     const changed = PROPS.filter(([prop]) => !(prop === 'widgetEnabled' && was[prop] === null) && same(prop)(state[prop]) !== same(prop)(was[prop]))
     const widgetOnFromNull = was.widgetEnabled === null && same('widgetEnabled')(state.widgetEnabled) !== same('widgetEnabled')(null)
     if (!changed.length && !widgetOnFromNull) return
+    // Each field as the server is now, before any wait (a channel's name, say).
+    const fieldOf = ([prop, , field]) => field(state[prop], was[prop], newGuild)
+    const changedFields = new Map(changed.map(p => [p, fieldOf(p)]))
 
     // The entry for this change: it changes a setting that changed here, from the value it had to the
     // value it has now (see changesFit). So two people who change settings moments apart, the same one
@@ -183,10 +186,9 @@ function createHandler ({ send, findEntry = findAuditEntry, wait = ms => new Pro
     if (!entry) return
     const widgetChange = widgetOnFromNull ? entry.changes?.find(c => c.key === 'widget_enabled') : undefined
     const widgetShown = widgetChange !== undefined && widgetTurnsOn(widgetChange)
-    // The widget, when shown, is shown from off: the entry turned it on. (With nothing else changed, the
-    // entry turned it on, see widgetFits, so there is always a field.)
-    const fields = PROPS.filter(p => changed.includes(p) || (p[0] === 'widgetEnabled' && widgetShown))
-      .map(([prop, , field]) => field(state[prop], prop === 'widgetEnabled' ? false : was[prop], newGuild))
+    // A widget turned on from null is shown from off (null shows as "Disabled"). With nothing else
+    // changed, the entry turned it on (see widgetFits), so there is always a field.
+    const fields = PROPS.filter(p => changed.includes(p) || (p[0] === 'widgetEnabled' && widgetShown)).map(p => changedFields.get(p) ?? fieldOf(p))
     const user = entry.executor ?? null
     await send({
       guildID: newGuild.id,
