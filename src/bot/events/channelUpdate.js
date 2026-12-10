@@ -150,11 +150,13 @@ function createHandler ({ client, send, findEntry = findAuditEntry, wait = ms =>
     // unchanged (but video quality, see PROPS); an overwrite's entry must be for an overwrite that
     // changed here, created or changed with the allow and deny it has now, removed with (at least) the
     // allow and deny it had (see deleteFits). An allow or deny Discord sent without a value is read as
-    // none. A change's entry lists only the side (allow or deny) that changed, so it must also change a
-    // side that changed here: else someone's earlier change of the other side, which still shows its
-    // value, would fit; a side it lists that did not change here must be a no-op. Old values, where the
-    // entry has them, must be what the channel had (see changesFit), and for an allow or deny on the bits
-    // that changed here (see fitsBits).
+    // none. A change's entry usually lists only the side (allow or deny) that changed, so it must also
+    // change a side that changed here: else someone's earlier change of the other side, which still shows
+    // its value, would fit; a side it lists that did not change here must be a no-op. One exception: a
+    // side that changed here only by gaining bits may be listed as a no-op at its new value (the bot's
+    // copy of it was stale, see staleNoop), and such an entry is taken only as a fallback. Old values,
+    // where the entry has them, must be what the channel had (see changesFit), and for an allow or deny on
+    // the bits that changed here (see fitsBits).
     const settingTest = ([prop, , , show]) => fitsSetting({ now: state[prop], was: was[prop], read: v => v ?? MISSING[prop], same: (a, b) => show(a) === show(b) })
     const topicTest = fitsSetting({ now: state.topic, was: was.topic, same: (a, b) => (a ?? '') === (b ?? '') })
     const fits = new Map(changedProps.map(p => [p[2], settingTest(p)]))
@@ -182,10 +184,14 @@ function createHandler ({ client, send, findEntry = findAuditEntry, wait = ms =>
     // removal of the overwrite re-created with more bits is not credited while the first removal's own
     // entry comes within the wait.
     const exactDelete = (e, ow) => ['allow', 'deny'].every(k => bitsOf(sideOf(e, k, 'old')) === ow[k])
-    // The newest entry of the type being looked up that fits only with a stale copy (a delete with more
-    // bits, or a change listing a stale side unchanged, below), taken on the second look if none fits in
-    // full. findEntry tries only entries for this channel, of that type and in the window, newest first.
+    // The entry of the type being looked up that fits only with a stale copy (a delete with more bits, or
+    // a change listing a stale side unchanged, below) and is closest in time to the event, taken on the
+    // second look if none fits in full. Closest, not newest: such entries cannot be told apart, and one
+    // that was already in the page on the first look (the event's own) is not passed over for a later
+    // identical one (someone who redid the change after it was reverted). findEntry tries only entries
+    // for this channel, of that type and in the window, newest first; of two as close, the first tried is kept.
     let fallback = null
+    const closer = (a, b) => !b || Math.abs((a.createdTimestamp ?? 0) - since) < Math.abs((b.createdTimestamp ?? 0) - since)
     // A change entry that lists a side unchanged (a no-op, old and new as the side is now) where the bot's
     // copy of that side differs only by lacking bits fits if the bot's copy is stale (Discord added the
     // bits on its side, see deleteFits): the entry then changed only its other side. The event cannot show
@@ -212,18 +218,18 @@ function createHandler ({ client, send, findEntry = findAuditEntry, wait = ms =>
         if (!removedIds.has(id)) return false
         const ow = was.overwrites.get(id)
         if (exactDelete(e, ow)) return true
-        if (!fallback && deleteFits(e, ow)) fallback = e
+        if (deleteFits(e, ow) && closer(e, fallback)) fallback = e
         return false
       }
       // The only other type looked up (see types below): ChannelOverwriteUpdate.
       if (!updatedIds.has(id)) return false
       const fit = updateFit(e, id)
-      if (!fallback && fit === 'stale') fallback = e
+      if (fit === 'stale' && closer(e, fallback)) fallback = e
       return fit === 'full'
     }
     // One fetch per type, so other activity in this server (a burst of bans) does not push this entry out
     // of the page; usually one type changed. The newest entry that fits in full, of any type, is taken; on
-    // the second look, when none does, the newest fallback.
+    // the second look, when none does, the fallback closest to the event, of any type.
     const types = [
       ...(fits.size ? [AuditLogEvent.ChannelUpdate] : []),
       ...(created.length ? [AuditLogEvent.ChannelOverwriteCreate] : []),
@@ -232,14 +238,14 @@ function createHandler ({ client, send, findEntry = findAuditEntry, wait = ms =>
     ]
     const newer = (a, b) => a && (!b || (a.createdTimestamp ?? 0) > (b.createdTimestamp ?? 0))
     const look = async (last) => {
-      let [newest, newestFallback] = [null, null]
+      let [newest, closestFallback] = [null, null]
       for (const type of types) {
         fallback = null
         const entry = await findEntry(guild, { type, limit: 50, targetId: newChannel.id, maxAgeMs: MAX_AGE_MS, since, matches }, logger)
         if (newer(entry, newest)) newest = entry
-        if (last && newer(fallback, newestFallback)) newestFallback = fallback
+        if (last && fallback && closer(fallback, closestFallback)) closestFallback = fallback
       }
-      return newest ?? newestFallback
+      return newest ?? closestFallback
     }
     // A role deleted since the event: its overwrite's removal is not logged either. Checked before the
     // second look too, so the updates for a deleted role's overwrites that arrive before the role delete
