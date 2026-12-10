@@ -869,6 +869,7 @@ test('an overwrite update entry whose old allow or deny is not what the overwrit
   assert.equal(matches(update([{ key: 'allow', new: String(P.ViewChannel | P.SendMessages) }])), true, 'no old value: not compared')
   assert.equal(matches(update([{ key: 'allow', old: '0', new: String(P.ViewChannel | P.SendMessages) }])), false)
   assert.equal(matches(update([{ key: 'allow', old: String(P.ViewChannel), new: String(P.ViewChannel | P.AttachFiles) }])), false, 'its new allow is not this one')
+  assert.equal(matches(update([{ key: 'allow', old: String(P.ViewChannel) }])), false, 'no new value: the allow cleared, not this one')
 })
 
 test('a role update is coloured as the role was at the event, though discord.js changed it during the lookup', async () => {
