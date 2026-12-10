@@ -1,0 +1,49 @@
+# Optional override: run Postgres and Redis on Docker Hardened Images instead of the official images.
+# Needs `docker login dhi.io` (a free Docker account).
+#
+# Add these two lines to .env, so that every docker compose command (updates included) uses it:
+#
+#   COMPOSE_PATH_SEPARATOR=:
+#   COMPOSE_FILE=compose.yaml:compose.dhi.yaml
+#
+# With these lines, an override file (compose.override.yaml or .yml, or the docker-compose.override
+# versions) no longer loads by itself: append `:` and its file name to COMPOSE_FILE to keep it.
+#
+# To switch an existing install without losing data, follow docs/SELFHOST.md. Passing
+# `-f compose.yaml -f compose.dhi.yaml` instead works too, but then every later command needs the
+# same flags: a plain `docker compose up -d` would go back to the official images.
+#
+# DHI Postgres keeps its data in a different folder (/var/lib/postgresql/18/data) and runs as a
+# different user (uid 70) from the official image, so it uses its own volume, `pgdata-dhi`.
+# Switching between the two images does NOT carry the data over: follow docs/SELFHOST.md,
+# "Optional: Postgres and Redis on Docker Hardened Images", which backs up and restores.
+
+services:
+  postgres:
+    # dhi.io/postgres:18, pinned by digest (the multi-platform index), bumped by hand on each release.
+    image: dhi.io/postgres:18@sha256:fee58cb16a92cd44da1d1b049d95f4e2eca19aeab1963f88867849b16cfd7033
+    volumes:
+      # DHI's documentation also says to mount the parent of PGDATA.
+      - pgdata-dhi:/var/lib/postgresql
+
+  redis:
+    # dhi.io/redis:8, pinned by digest (the multi-platform index), bumped by hand on each release.
+    # It runs as uid 65532 and has no shell, so the health check stays in exec form.
+    image: dhi.io/redis:8@sha256:e7223adb470c19cd09f0e30ec08761efb31be16bff59449fd67fa0a756b824d6
+    # The image's own config file comes first; the options after it override it.
+    command:
+      - redis-server
+      - /etc/redis/redis.conf
+      - --requirepass
+      - ${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}
+      - --save
+      - ""
+      - --appendonly
+      - "no"
+      # The image's config writes a PID file to /var/run, which is read-only here. An empty value
+      # means no PID file (Redis needs none when it runs in the foreground).
+      - --pidfile
+      - ""
+
+volumes:
+  pgdata-dhi: {}

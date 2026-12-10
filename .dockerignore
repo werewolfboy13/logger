@@ -1,5 +1,26 @@
-# dependencies
-node_modules
+# Allow-list: ignore everything, then let in only what the image build uses. Anything new (a .env,
+# node_modules or a symlink to it, local data, docs) stays out of the build context by default.
+*
+!package.json
+!package-lock.json
+!index.js
+!src/
+!test/
 
-# sensitive
-.env
+# Never send these, even from inside the allowed folders. They must come after the "!" lines above:
+# the last matching line wins.
+**/node_modules
+**/.env
+**/.env.*
+**/.DS_Store
+# macOS metadata files (._name) from exFAT/FAT32 drives: they look like .js files to the loader.
+**/._*
+
+# Files .gitignore keeps out of the repository, which would otherwise get in through src/ or test/.
+# Keep this in step with .gitignore. Untracked files not listed here still get in, so build
+# releases from a clean checkout.
+src/miscellaneous/migratenicknames.js
+**/test.js
+# Local overrides such as config.local.json (not in .gitignore, but never part of the repository).
+**/*.local
+**/*.local.*

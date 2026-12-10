@@ -115,17 +115,94 @@ file people download.
     Discord connection, and the restart policy brings it back.
 13. **Redis persistence:** none. No volume, and a read-only container. The caches refill after a
     restart.
+14. **Published image base:** `dhi.io/node:26` (runtime) and `dhi.io/node:26-dev` (build). The owner
+    accepted on 2026-12-09 that publishing an image built on DHI is allowed (Open checks, "DHI
+    redistribution").
+15. **Node version:** `package.json` requires Node 26 or newer (`"engines": { "node": ">=26" }`),
+    the version the image runs, also when running without Docker.
 
 ## Open checks
 
-- **DHI redistribution (gates the first public push).** DHI has been free and Apache-2.0 since
-  December 2025. Read the DHI terms and Docker Hub's terms once, and record here whether a derived
-  image can be published to a public repository.
-- **Postgres data path.** Check where the chosen `postgres:18` tag keeps its data (the 18 images
-  changed it), and the same for the DHI Postgres, before writing the volumes.
-- **Base-image updates.** Dependabot cannot update a `FROM ${NODE_IMAGE}`, and needs `dhi.io`
-  credentials. Decide how the base image and the compose digests get bumped: Renovate, a scheduled
-  job, or by hand on each release.
+Answered 2026-12-09 from the sources linked under each one. Quotes are exact; the rest is my reading
+of them.
+
+- **DHI redistribution (gates the first public push). Answer: yes, a derived image may be published
+  to a public Docker Hub repository.**
+  - Docker's DHI docs: "DHI's core features are free to use, share, and build on under Apache 2.0",
+    and the Community tier includes the "Full catalog of open source images under Apache 2.0"
+    ([docs.docker.com/dhi](https://docs.docker.com/dhi/), source:
+    [docker/docs `content/manuals/dhi/_index.md`](https://github.com/docker/docs/blob/main/content/manuals/dhi/_index.md)).
+  - Docker's DHI product page FAQ: "The full Docker Hardened Images catalog is free and open source
+    under the Apache 2.0 license. Any developer can pull and use hardened images from Docker Hub at
+    no cost, with no usage restrictions or paywalled catalog access"
+    ([docker.com/products/hardened-images](https://www.docker.com/products/hardened-images/)).
+  - Docker's Terms of Use for Website and Services ("Effective as of: August 26, 2026") define the
+    term: "“Docker Image” means a container image, manifest, index, or other artifact hosted on or
+    distributed through Docker Hub", where "“Docker Hub” means Docker’s container image registry
+    service available at hub.docker.com". The redistribution clause: "Notwithstanding the
+    foregoing, users may redistribute Docker Images made available in Docker Hub at no cost, to
+    third parties but solely when bundled with or incorporated into its own software products, and
+    not on a standalone basis, and solely in accordance with these Terms"
+    ([docker.com/legal/docker-terms-service](https://www.docker.com/legal/docker-terms-service/)).
+  - The Docker Subscription Service Agreement ("Last updated on August 26, 2026"), which governs
+    paid subscriptions bought with an Order Form, words it differently: "Notwithstanding the
+    foregoing, Customer may redistribute Docker Images to third parties but solely when bundled
+    with or incorporated into its own software products, and not on a standalone basis, and solely
+    in accordance with the terms of this Agreement, including the restrictions in Section 3
+    herein". It has no "made available in Docker Hub at no cost", and "Docker Images" appears only
+    in that sentence, undefined
+    ([docker.com/legal/docker-subscription-service-agreement](https://www.docker.com/legal/docker-subscription-service-agreement/)).
+  - The catalog's `LICENSE.txt` covers only the image definitions, patches and build scripts
+    (Apache 2.0) ([docker-hardened-images/catalog](https://github.com/docker-hardened-images/catalog));
+    the software inside keeps its own licences (Node.js MIT, Debian packages).
+  - My reading: `werewolfboy13/logger` incorporates the DHI Node image as the base of our own
+    software, which is the case the redistribution clauses allow; republishing the DHI images on
+    their own would not be. Not legal advice.
+  - The gap in that reading: the Terms define "Docker Image" as an artifact "hosted on or
+    distributed through Docker Hub" (hub.docker.com), and our base is pulled from `dhi.io`. Whether
+    `dhi.io` counts as distribution through Docker Hub isn't stated in either document. The Apache
+    2.0 statements above speak about DHI directly.
+  - **Owner's decision (2026-12-09):** publishing the DHI-based image is accepted as allowed. The
+    published `werewolfboy13/logger` image is built on `dhi.io/node` (Decision 14).
+- **Postgres data path. Answer: mount the named volume at `/var/lib/postgresql` for both images;
+  the data folder inside differs.**
+  - Official `postgres:18`: `PGDATA=/var/lib/postgresql/18/docker`, `VOLUME /var/lib/postgresql`
+    (changed in 18; 17 and older used `/var/lib/postgresql/data`). Runs as root, then drops to the
+    `postgres` user. Checked in the image config (`docker buildx imagetools inspect postgres:18`,
+    18.7) and in the image's documentation, which says "Mounts and volumes should be targeted at
+    the updated location"
+    ([docker-library/docs `postgres/content.md`](https://github.com/docker-library/docs/blob/master/postgres/content.md),
+    [docker-library/postgres `18/trixie/Dockerfile`](https://github.com/docker-library/postgres/blob/master/18/trixie/Dockerfile)).
+  - DHI `dhi.io/postgres:18`: `PGDATA=/var/lib/postgresql/18/data`, no `VOLUME`, runs as uid 70.
+    Its guide recommends mounting `/var/lib/postgresql`, not PGDATA (image config, and
+    [docker-hardened-images/catalog `image/postgres/guides.md`](https://github.com/docker-hardened-images/catalog/blob/main/image/postgres/guides.md),
+    `image/postgres/debian-13/18.yaml`).
+  - Because the folder and the owner differ, `compose.dhi.yaml` uses its own volume (`pgdata-dhi`);
+    switching images means dump and restore.
+  - Related finding: `redis:8` (8.12.2) declares no `VOLUME` (image config), so the tmpfs on
+    `/data` is there for the read-only filesystem, not to avoid an anonymous volume. DHI Redis
+    runs as uid 65532, has no shell, and its config writes a PID file to `/var/run`, so the
+    override passes `--pidfile ""`.
+- **Base-image updates. Recommendation: Renovate** (the GitHub app, or self-hosted on the runners).
+  - Its Dockerfile manager expands `ARG` defaults used in `FROM`, so it sees
+    `ARG NODE_IMAGE=dhi.io/node:26`; its Compose manager handles `compose.yaml` and
+    `compose.dhi.yaml`, and it updates digests next to tags (`image:tag@sha256:…`) with a PR per
+    update ([manager/dockerfile readme](https://github.com/renovatebot/renovate/blob/main/lib/modules/manager/dockerfile/readme.md),
+    [manager/docker-compose readme](https://github.com/renovatebot/renovate/blob/main/lib/modules/manager/docker-compose/readme.md),
+    [docs/usage/docker.md](https://github.com/renovatebot/renovate/blob/main/docs/usage/docker.md)).
+  - `dhi.io` lookups need a `hostRules` entry with a Docker Hub token (read-only), stored as a
+    Renovate secret.
+  - Duplication to keep in mind: `compose.yaml` passes `${NODE_IMAGE:-dhi.io/node:26}` as a build
+    arg, which overrides the Dockerfile's default, and `env.example` repeats the value. If the
+    Dockerfile's base is ever pinned by digest, those copies must be pinned the same way, or
+    compose builds keep using the floating tag. The Renovate pages above cover `ARG` defaults in a
+    Dockerfile and compose `image:` lines, not a `build.args` default or an env file, so those two
+    copies probably need a Renovate custom (regex) manager. Not verified.
+  - Today the Dockerfile uses floating tags (`dhi.io/node:26`), so every CI build picks up the
+    latest patched base; a scheduled rebuild (for example weekly `:edge`) covers base-image fixes
+    between merges. Postgres and Redis are pinned by digest in the compose files and need Renovate
+    (or a manual bump on each release) to move. Until update tooling is set up, the compose files
+    say their digests are bumped by hand on each release.
 
 ## Phases
 
@@ -218,7 +295,8 @@ command, plus bigger archives as an instance limit (`ARCHIVE_MAX_MESSAGES`). Det
 - `postgres`: official image pinned by digest, a named volume, no published port, and `pg_isready`
   as the health check.
 - `redis`: official image pinned by digest, with `--requirepass`, no persistence (`--save ''`,
-  `--appendonly no`, and a tmpfs on `/data` so the image's `VOLUME` creates no anonymous volume),
+  `--appendonly no`, and a tmpfs on `/data` as a writable scratch folder under the read-only
+  filesystem; `redis:8` declares no `VOLUME`),
   read-only, no published port, and `redis-cli -e ping` with `REDISCLI_AUTH` as
   the health check, so that a refused password fails it.
 - Networks: Postgres and Redis sit on an `internal: true` network. Only `logger` can reach the
@@ -226,7 +304,8 @@ command, plus bigger archives as an instance limit (`ARCHIVE_MAX_MESSAGES`). Det
 - Removed from the `selfhost` version: `version:`, `links:`, the published 5432 and 6379 ports, and
   the bind mounts.
 - One-off commands run through the image:
-  `docker compose run --rm logger node src/miscellaneous/setslashcmds.js [--scope guild --guild-id …]`.
+  `docker compose run --rm logger node src/miscellaneous/setslashcmds.js [--scope guild]`, with the
+  server in `INIT_COMMANDS_GUILD_ID` (the script's `--guild-id` is ignored until step 6).
 - `compose.dhi.yaml` swaps in the DHI Postgres and Redis images, with their users, data paths and
   health checks.
 
