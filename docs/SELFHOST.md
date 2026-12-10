@@ -14,7 +14,8 @@ is needed to run it.
 ## Quick start (pull only)
 
 You need Docker Engine 25 or newer with the Compose plugin (`docker version`,
-`docker compose version`). Node isn't needed.
+`docker compose version`). Node isn't needed. On Windows, run the commands in this guide in WSL or
+Git Bash: PowerShell's `>` and `<` corrupt the binary database dumps.
 
 1. Make a folder and download the two files:
 
@@ -22,6 +23,7 @@ You need Docker Engine 25 or newer with the Compose plugin (`docker version`,
    mkdir logger && cd logger
    curl -fsSLO https://raw.githubusercontent.com/werewolfboy13/logger/development/compose.yaml
    curl -fsSL -o .env https://raw.githubusercontent.com/werewolfboy13/logger/development/env.example
+   chmod 600 .env             # it will hold the bot token and passwords
    ```
 
 2. Create the bot in the [Discord developer portal](https://discord.com/developers/applications):
@@ -47,23 +49,7 @@ You need Docker Engine 25 or newer with the Compose plugin (`docker version`,
    docker compose logs -f logger
    ```
 
-5. Register the slash commands (once, and again after an update that changes them):
-
-   ```bash
-   # Everywhere (global commands can take a while to appear):
-   docker compose run --rm --no-deps logger node src/miscellaneous/setslashcmds.js
-   # Or in one server only, which is instant (YOUR_SERVER_ID is the server's ID):
-   docker compose run --rm --no-deps -e INIT_COMMANDS_GUILD_ID=YOUR_SERVER_ID logger node src/miscellaneous/setslashcmds.js --scope guild
-   ```
-
-   For the one-server form you can instead set `INIT_COMMANDS_GUILD_ID` in `.env` and leave out the
-   `-e`. Server scope also registers the owner-only commands; global scope doesn't. Either way, check
-   that the output ends with "Globally set N slash commands successfully" or "Guild set N slash
-   commands successfully": the script exits without an error code even when Discord refuses the
-   commands (for example with an empty or wrong server ID). Don't use the script's `--guild-id`
-   option: it is ignored for now.
-
-6. Invite the bot. Replace `CLIENT_ID` with the application ID from the portal's
+5. Invite the bot. Replace `CLIENT_ID` with the application ID from the portal's
    **General Information** page:
 
    ```
@@ -95,13 +81,30 @@ You need Docker Engine 25 or newer with the Compose plugin (`docker version`,
    This hasn't been tested against Discord yet: if those files don't appear, add it with
    `537250960` (or `537250992` with Manage Server).
 
+6. Register the slash commands (once, and again after an update that changes them):
+
+   ```bash
+   # Everywhere (global commands can take a while to appear):
+   docker compose run --rm --no-deps logger node src/miscellaneous/setslashcmds.js
+   # Or in one server only, which is instant (YOUR_SERVER_ID is the server's ID; the bot must
+   # already be in that server):
+   docker compose run --rm --no-deps -e INIT_COMMANDS_GUILD_ID=YOUR_SERVER_ID logger node src/miscellaneous/setslashcmds.js --scope guild
+   ```
+
+   For the one-server form you can instead set `INIT_COMMANDS_GUILD_ID` in `.env` and leave out the
+   `-e`. Server scope also registers the owner-only commands; global scope doesn't. Either way, check
+   that the output ends with "Globally set N slash commands successfully" or "Guild set N slash
+   commands successfully": the script exits without an error code even when Discord refuses the
+   commands (for example with an empty or wrong server ID). Don't use the script's `--guild-id`
+   option: it is ignored for now.
+
 7. In your server, run `/setup` in the channel that should receive the logs.
 
 ## Building from source
 
 ```bash
 git clone https://github.com/werewolfboy13/logger && cd logger
-cp env.example .env        # and fill it in as above
+cp env.example .env && chmod 600 .env   # and fill it in as above
 docker compose up -d --build
 ```
 
@@ -162,15 +165,23 @@ docker compose start logger
 
 ## Optional: Postgres and Redis on Docker Hardened Images
 
-`compose.dhi.yaml` swaps both for their Docker Hardened Images versions (needs `docker login dhi.io`):
+`compose.dhi.yaml` swaps both for their Docker Hardened Images versions (needs `docker login dhi.io`).
+The DHI Postgres uses its own volume, `pgdata-dhi`, because it keeps its files in a different folder
+and as a different user, so switching in either direction starts with an empty database. Back up
+first (see [Backups](#backups)), then start only the databases, restore, and only then the bot. Paste
+it as one block, so a failed restore stops it before the bot starts on an empty database:
 
 ```bash
-docker compose -f compose.yaml -f compose.dhi.yaml up -d
+docker compose down
+export COMPOSE_FILE=compose.yaml:compose.dhi.yaml
+docker compose up -d --wait postgres redis && \
+  docker compose exec -T postgres pg_restore -U logger -d logger --clean --if-exists --no-owner < logger-2026-12-01.dump && \
+  docker compose up -d
 ```
 
-or set `COMPOSE_FILE=compose.yaml:compose.dhi.yaml` in `.env`. The DHI Postgres uses its own volume,
-`pgdata-dhi`, because it keeps its files in a different folder and as a different user. Switching in
-either direction starts with an empty database: back up first and restore after.
+To keep using them, set `COMPOSE_FILE=compose.yaml:compose.dhi.yaml` in `.env` (on Windows the
+separator is `;`). To switch back, back up again and run the same block with `unset COMPOSE_FILE`
+in place of the `export` line (and remove it from `.env`).
 
 ## Running without Docker
 
@@ -178,10 +189,10 @@ You need Node 26, Postgres 14 or newer, and Redis.
 
 ```bash
 git clone https://github.com/werewolfboy13/logger && cd logger
-cp env.example .env        # set PGHOST=localhost and REDIS_HOST=localhost
+cp env.example .env && chmod 600 .env   # set PGHOST=localhost and REDIS_HOST=localhost
 npm ci --omit=dev
-node index.js
-node src/miscellaneous/setslashcmds.js   # register the slash commands
+node src/miscellaneous/setslashcmds.js   # register the slash commands (once)
+node index.js                            # runs in the foreground
 ```
 
 The bot creates its tables on start. Run it under a supervisor (systemd, pm2) that restarts it: it
@@ -229,7 +240,9 @@ On Linux, the old `pgdata` and `redisdata` folders belong to the database contai
 reading or deleting them needs `sudo` (the commands below show it). Docker Desktop on macOS and
 Windows doesn't need it.
 
-1. In the old folder, with the old compose file, stop the bot and dump the database. First pin
+1. In the old folder, with the old compose file, stop the bot and dump the database. Current
+   Compose refuses upstream's old `.env` because of its lines starting with `--`: put a `#` in front
+   of each of them first. First pin
    the old file's Postgres to the version that wrote the data: an unpinned `postgres` would now
    pull 18, which can't open an older folder.
 
@@ -238,18 +251,15 @@ Windows doesn't need it.
    # In docker-compose.yml, change "image: postgres" to "image: postgres:16" (that number).
    docker compose stop loggerbot
    docker compose up -d --wait postgres
-   docker compose exec -T postgres pg_dump -U YOUR_PGUSER -d YOUR_PGDATABASE -Fc > logger.dump
-   docker compose exec -T postgres pg_restore --list < logger.dump > /dev/null && echo "Dump OK"
+   docker compose exec -T postgres pg_dump -U YOUR_PGUSER -d YOUR_PGDATABASE -Fc > logger.dump && \
+     docker compose exec -T postgres pg_restore -f /dev/null < logger.dump && echo "Dump OK"
    ```
 
-   Go on only when it prints `Dump OK`. Then stop the old stack:
+   Go on only when it prints `Dump OK` (the check reads the whole dump, so a cut-off file fails it). Then stop the old stack:
 
    ```bash
    docker compose down
    ```
-
-   If Compose refuses the old `.env` because of the lines starting with `--`, put a `#` in front of
-   each of them.
 
 2. Set up the new stack as in the quick start, but copy `BOT_TOKEN`, `PGUSER`, `PGPASSWORD`,
    `PGDATABASE` and, above all, **the old `AES_KEY`** from the old `.env`. Add a `REDIS_PASSWORD`.

@@ -295,7 +295,7 @@ command, plus bigger archives as an instance limit (`ARCHIVE_MAX_MESSAGES`). Det
 - `postgres`: official image pinned by digest, a named volume, no published port, and `pg_isready`
   as the health check.
 - `redis`: official image pinned by digest, with `--requirepass`, no persistence (`--save ''`,
-  `--appendonly no`, and a tmpfs on `/data` so the image's `VOLUME` creates no anonymous volume),
+  `--appendonly no`, and a tmpfs on `/data`, which the read-only filesystem needs; `redis:8` declares no `VOLUME`),
   read-only, no published port, and `redis-cli -e ping` with `REDISCLI_AUTH` as
   the health check, so that a refused password fails it.
 - Networks: Postgres and Redis sit on an `internal: true` network. Only `logger` can reach the
