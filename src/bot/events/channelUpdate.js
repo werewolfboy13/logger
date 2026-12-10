@@ -1,6 +1,6 @@
 const { Events, AuditLogEvent, ChannelType, OverwriteType, PermissionFlagsBits, VideoQualityMode } = require('discord.js')
 const escape = require('markdown-escape')
-const { findAuditEntry, changesFit } = require('../utils/auditLog')
+const { findAuditEntry, changesFit, fitsSetting } = require('../utils/auditLog')
 const { getAuthorField, idField, fitFields, embedSize } = require('../utils/embeds')
 const { colorOf, canUseExternalEmojis } = require('../utils/changeLogs')
 const { FLAG_NAMES } = require('../utils/permissions')
@@ -20,9 +20,12 @@ const CHANNEL_TYPE_MAP = {
 const UNKNOWN_AUTHOR = { name: 'Unknown User', icon_url: 'https://logger.bot/staticfiles/red-x.png' }
 const COLOR = 0x03d3fc
 
-// An entry for the channel this recent may be this change. Upstream took the newest entry of the type
-// it guessed, however old; here an entry must also be for what changed (see matches below).
-const MAX_AGE_MS = 10000
+// An entry for the channel this recent (from the event) may be this change, as for the role and server
+// updates (3 s). Upstream took the newest entry of the type it guessed, however old; here an entry must
+// also be for what changed (see matches below). A longer window would let an older entry for the same
+// change stand in for this one when this one's entry is late: A turns NSFW on, C off, B on again, and
+// A's entry still fits B's change.
+const MAX_AGE_MS = 3000
 // When the first look finds no entry, the bot looks once more after this long.
 const RETRY_MS = 3000
 
@@ -139,10 +142,19 @@ function createHandler ({ client, send, findEntry = findAuditEntry, wait = ms =>
     // that changed here, created or changed with the allow and deny it has now, removed with the allow
     // and deny it had. An allow or deny Discord sent without a value is read as none ('0'). A change's
     // entry lists only the side (allow or deny) that changed, so it must also change a side that changed
-    // here: else someone's earlier change of the other side, which still shows its value, would fit.
-    const fits = new Map(changedProps.map(([prop, , key, show]) => [key, v => show(v) === show(state[prop])]))
-    if (state.topic !== was.topic) fits.set('topic', v => (v ?? '') === (state.topic ?? ''))
+    // here: else someone's earlier change of the other side, which still shows its value, would fit. Old
+    // values, where the entry has them, must be what the channel had (see changesFit).
+    const fits = new Map(changedProps.map(([prop, , key, show]) => [key, fitsSetting({ now: state[prop], was: was[prop], same: (a, b) => show(a) === show(b) })]))
+    if (state.topic !== was.topic) fits.set('topic', fitsSetting({ now: state.topic, was: was.topic, same: (a, b) => (a ?? '') === (b ?? '') }))
     const overwriteFits = (e, ow, side) => (e.changes ?? []).every(c => !['allow', 'deny'].includes(c.key) || String(side in c ? c[side] : '0') === String(ow[c.key]))
+    // A create or delete entry lists the overwrite as it was made or removed, without a side that is none:
+    // a side it leaves out is read as none too, so a later create with nothing set does not fit one that
+    // allows something.
+    const wholeFits = (e, ow, side) => ['allow', 'deny'].every(k => {
+      const c = (e.changes ?? []).find(c => c.key === k)
+      return String(c && side in c ? c[side] : '0') === String(ow[k])
+    })
+    const oldSideFits = (e, id) => (e.changes ?? []).every(c => !['allow', 'deny'].includes(c.key) || !('old' in c) || String(c.old) === String(was.overwrites.get(id)[c.key]))
     const sideChanged = (e, id) => (e.changes ?? []).some(c => ['allow', 'deny'].includes(c.key) && state.overwrites.get(id)[c.key] !== was.overwrites.get(id)[c.key])
     const createdIds = new Set(created)
     const removedIds = new Set(removed)
@@ -150,9 +162,9 @@ function createHandler ({ client, send, findEntry = findAuditEntry, wait = ms =>
     const matches = e => {
       const id = e.extra?.id
       if (e.action === AuditLogEvent.ChannelUpdate) return changesFit(e, fits)
-      if (e.action === AuditLogEvent.ChannelOverwriteCreate) return createdIds.has(id) && overwriteFits(e, state.overwrites.get(id), 'new')
-      if (e.action === AuditLogEvent.ChannelOverwriteDelete) return removedIds.has(id) && overwriteFits(e, was.overwrites.get(id), 'old')
-      if (e.action === AuditLogEvent.ChannelOverwriteUpdate) return updatedIds.has(id) && overwriteFits(e, state.overwrites.get(id), 'new') && sideChanged(e, id)
+      if (e.action === AuditLogEvent.ChannelOverwriteCreate) return createdIds.has(id) && wholeFits(e, state.overwrites.get(id), 'new')
+      if (e.action === AuditLogEvent.ChannelOverwriteDelete) return removedIds.has(id) && wholeFits(e, was.overwrites.get(id), 'old')
+      if (e.action === AuditLogEvent.ChannelOverwriteUpdate) return updatedIds.has(id) && overwriteFits(e, state.overwrites.get(id), 'new') && oldSideFits(e, id) && sideChanged(e, id)
       return false
     }
     // One fetch per type, so other servers' activity (a burst of bans) does not push this entry out of

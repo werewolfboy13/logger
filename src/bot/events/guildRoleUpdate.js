@@ -1,6 +1,6 @@
 const { Events, AuditLogEvent } = require('discord.js')
 const markdownEscape = require('markdown-escape')
-const { findAuditEntry, changesFit } = require('../utils/auditLog')
+const { findAuditEntry, changesFit, fitsSetting } = require('../utils/auditLog')
 const { getAuthorField, idField } = require('../utils/embeds')
 const { colorOf, intToHex } = require('../utils/changeLogs')
 const { permissionNames } = require('../utils/permissions')
@@ -12,28 +12,30 @@ const MAX_AGE_MS = 3000
 // 1 s before its one look.
 const RETRY_MS = 3000
 
-// The main colour in a `colors` audit-log change ({ primary_color, secondary_color, tertiary_color }),
-// in case Discord logs a colour edit under that key rather than `color`.
-const primaryColor = v => v !== null && typeof v === 'object' ? v.primary_color : v
-
 // What is compared, in the order the fields are shown: [property, field name, audit-log change keys,
-// how a value is shown]. A key is a name, or [name, (value) => the setting's value] when the audit-log
-// value is shaped otherwise. Changes with no audit-log key (managed, and the emoji, which Discord's
-// audit log has no key for in discord-api-types) match any entry for the role that does not change a
-// setting that did not change, but only when nothing with a key changed (no other setting, nor the
-// permissions): an entry for such an event has that key. Like upstream, the role's flags are not
-// compared, nor the second and third colours of a gradient role (only the main colour).
+// how a value is shown, optional keys]. The colour is matched under `color` or `colors` (see createHandler).
+// Changes with no audit-log key (managed, and the emoji, which Discord's audit log has no key for in
+// discord-api-types) match any entry for the role that does not change a setting that did not change,
+// but only when nothing with a key changed (no other setting, nor the permissions): an entry for such an
+// event has that key. Discord may still log the emoji as `unicode_emoji` (an optional key): an entry with
+// it must have the emoji as it is now. Like upstream, the role's flags, position and the second and
+// third colours of a gradient role are not shown, only held (see unchangedKeys).
 const PROPS = [
   ['name', 'Name', ['name'], v => markdownEscape(v ?? '', ['angle brackets'])],
-  ['color', 'Color', ['color', ['colors', primaryColor]], intToHex],
+  ['color', 'Color', ['color', 'colors'], intToHex],
   ['hoist', 'Hoist', ['hoist'], String],
   ['mentionable', 'Mentionable', ['mentionable'], String],
   ['icon', 'Icon', ['icon_hash', 'icon'], v => v ?? 'None'],
-  ['unicodeEmoji', 'Unicode Emoji', [], v => v ?? 'None'],
+  ['unicodeEmoji', 'Unicode Emoji', [], v => v ?? 'None', ['unicode_emoji']],
   ['managed', 'Managed', [], String]
 ]
-// A setting's value when Discord sends a change of it with no new value (reset to its default).
-const MISSING = { hoist: false, mentionable: false }
+// A setting's value when Discord sends a change of it with no value (its default).
+const MISSING = { hoist: false, mentionable: false, color: 0, flags: 0 }
+// The colours of a role in a `colors` audit-log change ({ primary_color, secondary_color,
+// tertiary_color }), in case Discord logs a colour edit under that key rather than `color`. A missing
+// value is no colours (the main one 0).
+const COLORS = [['color', 'primary_color'], ['secondaryColor', 'secondary_color'], ['tertiaryColor', 'tertiary_color']]
+const colorsOf = v => Object.fromEntries(COLORS.map(([prop, k]) => [prop, (v !== null && typeof v === 'object' ? v[k] : undefined) ?? MISSING[prop] ?? null]))
 
 // A role changed: its name, colour, display settings or permissions, with who changed it from the
 // audit log (or an unknown perpetrator). Like upstream, a change only of the role's position (dragging
@@ -61,33 +63,49 @@ function createHandler ({ send, findEntry = findAuditEntry, wait = ms => new Pro
     }
     if (!fields.length) return
 
-    // The entry for this change: it changes a setting that changed here, to the value it has now (see
-    // changesFit). So in a burst of edits to the same role (dragging the colour picker, or two people
-    // renaming it moments apart) each log is credited to the entry with its own value; one Discord sent
-    // without a new value (a cleared icon, hoist turned off, no permissions) is read as clearing it.
+    // The entry for this change: it changes a setting that changed here, from the value it had to the
+    // value it has now (see changesFit). So in a burst of edits to the same role (dragging the colour
+    // picker, or two people renaming it moments apart) each log is credited to the entry with its own
+    // value; one Discord sent without a new value (a cleared icon, hoist turned off, no permissions) is
+    // read as clearing it.
     const fits = new Map()
-    for (const [prop, , ks, show] of changed) {
-      for (const [k, read] of ks.map(keyOf)) fits.set(k, v => show(read(prop in MISSING ? v ?? MISSING[prop] : v)) === show(state[prop]))
-    }
-    if (state.permissions !== was.permissions) fits.set('permissions', v => String(v ?? '0') === String(state.permissions))
-    const anyEntry = changed.every(([, , k]) => !k.length) && state.permissions === was.permissions
-    // With a change that has no key, the settings that did not change: an entry changing one of them is
-    // not for this event. A `colors` change counts only when it changes the main colour.
-    const unchanged = new Map()
-    for (const [prop, , ks, show] of PROPS) {
-      if (state[prop] !== was[prop]) continue
-      for (const k of ks) {
-        if (!Array.isArray(k)) unchanged.set(k)
-        else unchanged.set(k[0], c => show(k[1](c.old)) !== show(k[1](c.new)))
+    const optional = new Set()
+    const read = prop => v => v ?? MISSING[prop] ?? null
+    for (const [prop, , ks, show, opt = []] of changed) {
+      for (const k of [...ks, ...opt].filter(k => k !== 'colors')) {
+        fits.set(k, k === 'color'
+          // Discord's `color` change carries only the main colour; it must change it.
+          ? c => fitsSetting({ now: state.color, was: was.color, read: read('color') })(c) && read('color')(c.old) !== read('color')(c.new)
+          : fitsSetting({ now: state[prop], was: was[prop], read: read(prop), same: (a, b) => show(a) === show(b) }))
       }
+      for (const k of opt) optional.add(k)
     }
-    if (state.permissions === was.permissions) unchanged.set('permissions')
+    // A `colors` change: its colours must be the role's now (and before, where it has them), and it must
+    // change a colour that changed here, so an edit of only the second colour does not fit a change of
+    // the main one. Without a change of the main colour it is optional, as the other colours are not
+    // shown.
+    const colorsChanged = COLORS.filter(([prop]) => state[prop] !== was[prop]).map(([prop]) => prop)
+    if (colorsChanged.length) {
+      fits.set('colors', c => {
+        const [now, before] = [colorsOf(c.new), colorsOf(c.old)]
+        return COLORS.every(([prop]) => now[prop] === state[prop] && (!('old' in c) || before[prop] === was[prop])) &&
+          colorsChanged.some(prop => before[prop] !== now[prop])
+      })
+      if (!colorsChanged.includes('color')) optional.add('colors')
+    }
+    if (state.flags !== was.flags) {
+      fits.set('flags', fitsSetting({ now: state.flags, was: was.flags, read: v => Number(v ?? 0) }))
+      optional.add('flags')
+    }
+    if (state.permissions !== was.permissions) fits.set('permissions', fitsSetting({ now: String(state.permissions), was: String(was.permissions), read: v => String(v ?? '0') }))
+    const anyEntry = changed.every(([, , k]) => !k.length) && state.permissions === was.permissions
+    const unchanged = unchangedKeys(state, was)
     const look = () => findEntry(guild, {
       type: AuditLogEvent.RoleUpdate,
       targetId: role.id,
       maxAgeMs: MAX_AGE_MS,
       since,
-      matches: e => changesFit(e, fits, anyEntry, unchanged)
+      matches: e => changesFit(e, fits, { optional, anyKey: anyEntry, unchanged })
     }, logger)
     let entry = await look()
     if (!entry) {
@@ -109,13 +127,34 @@ function createHandler ({ send, findEntry = findAuditEntry, wait = ms => new Pro
   }
 }
 
-// [audit-log key, (value) => the setting's value] for a PROPS key.
-const keyOf = k => Array.isArray(k) ? k : [k, v => v]
+// With a change that has no key, the settings with an audit-log key that the event shows unchanged
+// (shown or not): an entry changing one of them is not for this event (see changesFit). A `colors`
+// change counts when it changes one of the three colours; one that changes none (a no-op) does not.
+function unchangedKeys (state, was) {
+  const unchanged = new Map()
+  for (const [prop, , ks, , opt = []] of PROPS) {
+    if (state[prop] === was[prop]) for (const k of [...ks, ...opt]) if (k !== 'colors') unchanged.set(k)
+  }
+  if (COLORS.every(([prop]) => state[prop] === was[prop])) {
+    unchanged.set('colors', c => {
+      const [now, before] = [colorsOf(c.new), colorsOf(c.old)]
+      return COLORS.some(([prop]) => now[prop] !== before[prop])
+    })
+  }
+  if (state.flags === was.flags) unchanged.set('flags')
+  if (state.position === was.position) unchanged.set('position')
+  if (state.permissions === was.permissions) unchanged.set('permissions')
+  return unchanged
+}
 
 function stateOf (role) {
   return {
     name: role.name,
     color: colorOf(role),
+    secondaryColor: role.colors?.secondaryColor ?? null,
+    tertiaryColor: role.colors?.tertiaryColor ?? null,
+    flags: Number(role.flags?.bitfield ?? 0),
+    position: role.rawPosition ?? null,
     hoist: role.hoist,
     mentionable: role.mentionable,
     icon: role.icon ?? null,

@@ -381,9 +381,13 @@ test('created and removed overwrites, for members too, each get a field and matc
   ])
   assert.equal(pkg.embeds[0].color, 0xabcdef)
   const { matches } = find.calls[0]
-  assert.equal(matches({ action: AuditLogEvent.ChannelOverwriteCreate, extra: { id: 'u9' } }), true)
-  assert.equal(matches({ action: AuditLogEvent.ChannelOverwriteDelete, extra: { id: 'r1' } }), true)
-  assert.equal(matches({ action: AuditLogEvent.ChannelOverwriteDelete, extra: { id: 'u9' } }), false)
+  const allow = side => [{ key: 'allow', [side]: String(P.ViewChannel) }]
+  assert.equal(matches({ action: AuditLogEvent.ChannelOverwriteCreate, extra: { id: 'u9' }, changes: allow('new') }), true)
+  assert.equal(matches({ action: AuditLogEvent.ChannelOverwriteDelete, extra: { id: 'r1' }, changes: allow('old') }), true)
+  assert.equal(matches({ action: AuditLogEvent.ChannelOverwriteDelete, extra: { id: 'u9' }, changes: allow('old') }), false)
+  // a create or delete entry leaves out a side that is none
+  assert.equal(matches({ action: AuditLogEvent.ChannelOverwriteCreate, extra: { id: 'u9' }, changes: [] }), false, 'this one allows View Channel')
+  assert.equal(matches({ action: AuditLogEvent.ChannelOverwriteDelete, extra: { id: 'r1' }, changes: [] }), false)
 })
 
 test('a channel update without an entry is logged as unknown; one by a bot only when the server logs bots', async () => {
@@ -573,7 +577,9 @@ test('a role emoji change, which has no audit-log key, matches any entry for the
     role('r1', 'A', { guild, unicodeEmoji: '🔥' }), role('r1', 'A', { guild, unicodeEmoji: '🌊' }))
   const { matches } = find.calls[0]
   assert.equal(matches({ changes: [] }), true)
-  assert.equal(matches({ changes: [{ key: 'flags', old: 0, new: 1 }] }), true, 'a setting not compared')
+  assert.equal(matches({ changes: [{ key: 'flags', old: 0, new: 1 }] }), false, 'the flags are not shown, but did not change here')
+  assert.equal(matches({ changes: [{ key: 'position', old: 1, new: 2 }] }), false, 'nor the position')
+  assert.equal(matches({ changes: [{ key: 'region', old: 'a', new: 'b' }] }), true, 'a key roles do not have')
   assert.equal(matches({ changes: [{ key: 'hoist', old: false, new: true }] }), false, 'hoist did not change here')
   assert.equal(matches({ changes: [{ key: 'permissions', old: '0', new: String(P.SendMessages) }] }), false, 'nor the permissions')
 
@@ -771,4 +777,125 @@ test('a server update from an unknown widget setting (null) to on is not shown',
   assert.equal(send.sent.length, 1)
   await load('guildUpdate').createHandler({ send, findEntry: entries({ executor: user('mod') }), wait: noWait })(serverWith({ widgetEnabled: false }), serverWith({ widgetEnabled: true }))
   assert.equal(fieldsOf(send.sent[1])['Widget Enabled'], '► Now: **Enabled**\n► Was: **Disabled**')
+})
+
+// review round 4
+
+test('a role colour entry must change the main colour: one with no old value that sets the old default does not', async () => {
+  const guild = guildWith()
+  const find = entries({ executor: user('mod') })
+  await load('guildRoleUpdate').createHandler({ send: recorder(), findEntry: find, wait: noWait })(
+    role('r1', 'A', { guild, color: 0xff0000 }), role('r1', 'A', { guild, color: 0 }))
+  const { matches } = find.calls[0]
+  const colors = primary => ({ primary_color: primary, secondary_color: null, tertiary_color: null })
+  assert.equal(matches({ changes: [{ key: 'color', old: 0xff0000 }] }), true, 'reset, no new value')
+  assert.equal(matches({ changes: [{ key: 'color', new: 0 }] }), false, 'no old value: from 0 to 0')
+  assert.equal(matches({ changes: [{ key: 'colors', old: colors(0xff0000), new: colors(0) }] }), true)
+  assert.equal(matches({ changes: [{ key: 'colors', new: colors(0) }] }), false, 'no old value: from 0 to 0')
+  assert.equal(matches({ changes: [{ key: 'colors', old: colors(0xff0000), new: { ...colors(0), secondary_color: 0xabcdef } }] }), false, 'another second colour than the role has')
+})
+
+test('a role update with optional or unshown settings changed: an entry with their keys must have their values', async () => {
+  const guild = guildWith()
+  const find = entries({ executor: user('mod') })
+  await load('guildRoleUpdate').createHandler({ send: recorder(), findEntry: find, wait: noWait })(
+    role('r1', 'A', { guild, unicodeEmoji: null, flags: { bitfield: 0 } }), role('r1', 'A', { guild, unicodeEmoji: '🔥', flags: { bitfield: 1 } }))
+  const { matches } = find.calls[0]
+  assert.equal(matches({ changes: [] }), true, 'no key: the fallback')
+  assert.equal(matches({ changes: [{ key: 'unicode_emoji', new: '🔥' }] }), true)
+  assert.equal(matches({ changes: [{ key: 'unicode_emoji', old: '🔥', new: '🌊' }] }), false)
+  assert.equal(matches({ changes: [{ key: 'flags', old: 0, new: 1 }] }), true)
+  assert.equal(matches({ changes: [{ key: 'flags', old: 0, new: 2 }] }), false)
+  assert.equal(matches({ changes: [{ key: 'hoist', old: false, new: true }] }), false, 'still held')
+
+  // with a change that has a key, an optional key does not stand in for it
+  const named = entries({ executor: user('mod') })
+  await load('guildRoleUpdate').createHandler({ send: recorder(), findEntry: named, wait: noWait })(
+    role('r1', 'A', { guild }), role('r1', 'B', { guild, unicodeEmoji: '🔥' }))
+  assert.equal(named.calls[0].matches({ changes: [{ key: 'unicode_emoji', new: '🔥' }] }), false)
+  assert.equal(named.calls[0].matches({ changes: [{ key: 'name', old: 'A', new: 'B' }, { key: 'unicode_emoji', new: '🔥' }] }), true)
+  assert.equal(named.calls[0].matches({ changes: [{ key: 'name', old: 'A', new: 'B' }, { key: 'unicode_emoji', new: '🌊' }] }), false)
+
+  // an emoji the event shows unchanged is held
+  const managed = entries({ executor: user('mod') })
+  await load('guildRoleUpdate').createHandler({ send: recorder(), findEntry: managed, wait: noWait })(
+    role('r1', 'A', { guild, unicodeEmoji: '🔥' }), role('r1', 'A', { guild, unicodeEmoji: '🔥', managed: true }))
+  assert.equal(managed.calls[0].matches({ changes: [{ key: 'unicode_emoji', old: '🔥', new: '🌊' }] }), false)
+})
+
+test('a role or server entry whose old value is not what the setting had is not this change', async () => {
+  const guild = guildWith()
+  const find = entries({ executor: user('mod') })
+  await load('guildRoleUpdate').createHandler({ send: recorder(), findEntry: find, wait: noWait })(
+    role('r1', 'A', { guild, permissions: bits(P.SendMessages) }), role('r1', 'A', { guild, hoist: true, permissions: bits(P.KickMembers) }))
+  const { matches } = find.calls[0]
+  assert.equal(matches({ changes: [{ key: 'hoist', old: false, new: true }] }), true)
+  assert.equal(matches({ changes: [{ key: 'hoist', new: true }] }), true, 'no old value: not compared')
+  assert.equal(matches({ changes: [{ key: 'hoist', old: true, new: true }] }), false)
+  assert.equal(matches({ changes: [{ key: 'permissions', old: String(P.SendMessages), new: String(P.KickMembers) }] }), true)
+  assert.equal(matches({ changes: [{ key: 'permissions', old: String(P.BanMembers), new: String(P.KickMembers) }] }), false)
+
+  const server = entries({ executor: user('mod') })
+  await load('guildUpdate').createHandler({ send: recorder(), findEntry: server, wait: noWait })(serverWith({ verificationLevel: 1 }), serverWith({ verificationLevel: 3 }))
+  assert.equal(server.calls[0].matches({ changes: [{ key: 'verification_level', old: 1, new: 3 }] }), true)
+  assert.equal(server.calls[0].matches({ changes: [{ key: 'verification_level', old: 2, new: 3 }] }), false)
+})
+
+test('a server update: a features entry must have the features now, and a held setting that changed its value', async () => {
+  const find = entries()
+  await load('guildUpdate').createHandler({ send: recorder(), findEntry: find, wait: noWait })(serverWith({ banner: 'b0', features: ['NEWS'] }), serverWith({ banner: 'b1', features: ['COMMUNITY', 'NEWS'] }))
+  const { matches } = find.calls[0]
+  assert.equal(matches({ changes: [] }), true, 'no key: the fallback')
+  assert.equal(matches({ changes: [{ key: 'features', old: ['NEWS'], new: ['NEWS', 'COMMUNITY'] }] }), true, 'in any order')
+  assert.equal(matches({ changes: [{ key: 'features', old: ['COMMUNITY', 'NEWS'], new: ['NEWS'] }] }), false)
+  assert.equal(matches({ changes: [{ key: 'banner_hash', old: 'b0', new: 'b1' }] }), true)
+  assert.equal(matches({ changes: [{ key: 'banner_hash', old: 'b1', new: 'b2' }] }), false)
+
+  // with a change that has a key, a features entry does not stand in for it
+  const named = entries()
+  await load('guildUpdate').createHandler({ send: recorder(), findEntry: named, wait: noWait })(serverWith({ features: [] }), serverWith({ name: 'H', features: ['COMMUNITY'] }))
+  assert.equal(named.calls[0].matches({ changes: [{ key: 'features', old: [], new: ['COMMUNITY'] }] }), false)
+})
+
+test('an overwrite update entry whose old allow or deny is not what the overwrite had is not this change', async () => {
+  const guild = guildWith({ roles: [role('r1', 'Mods')] })
+  const before = channelOf(guild, { overwrites: [overwrite('r1', OverwriteType.Role, P.ViewChannel)] })
+  const after = channelOf(guild, { overwrites: [overwrite('r1', OverwriteType.Role, P.ViewChannel | P.SendMessages)] })
+  const find = entries({ executor: user('mod') })
+  await load('channelUpdate').createHandler({ client: clientWith(), send: recorder(), findEntry: find, wait: noWait })(before, after)
+  const update = changes => ({ action: AuditLogEvent.ChannelOverwriteUpdate, extra: { id: 'r1' }, changes })
+  const { matches } = find.calls[0]
+  assert.equal(matches(update([{ key: 'allow', old: String(P.ViewChannel), new: String(P.ViewChannel | P.SendMessages) }])), true)
+  assert.equal(matches(update([{ key: 'allow', new: String(P.ViewChannel | P.SendMessages) }])), true, 'no old value: not compared')
+  assert.equal(matches(update([{ key: 'allow', old: '0', new: String(P.ViewChannel | P.SendMessages) }])), false)
+  assert.equal(matches(update([{ key: 'allow', old: String(P.ViewChannel), new: String(P.ViewChannel | P.AttachFiles) }])), false, 'its new allow is not this one')
+})
+
+test('a role update is coloured as the role was at the event, though discord.js changed it during the lookup', async () => {
+  const guild = guildWith()
+  const after = role('r1', 'A', { guild, color: 0x00ff00 })
+  let looks = 0
+  const find = async () => {
+    if (++looks === 1) { Object.assign(after, { color: 0x0000ff, colors: { primaryColor: 0x0000ff } }); return null }
+    return { executor: null, executorId: 'u1' }
+  }
+  const send = recorder()
+  await load('guildRoleUpdate').createHandler({ send, findEntry: find, wait: noWait })(role('r1', 'A', { guild, color: 0xff0000 }), after)
+  assert.equal(fieldsOf(send.sent[0]).Color, 'Now: #00ff00\nWas: #ff0000')
+  assert.equal(send.sent[0].embeds[0].color, 0x00ff00)
+})
+
+test('a managed role that is not a bot\'s (booster, integration) is not shown as a bot role when created or deleted', async () => {
+  const guild = guildWith()
+  const send = recorder()
+  const create = load('guildRoleCreate').createHandler({ send, findEntry: entries(), wait: noWait })
+  const remove = load('guildRoleDelete').createHandler({ send, findEntry: entries(), wait: noWait })
+  for (const tags of [{ premiumSubscriberRole: true }, { integrationId: 'i1' }]) {
+    const r = role('r9', 'Managed', { guild, managed: true, tags })
+    await create(r)
+    assert.equal(fieldsOf(send.sent.at(-1)).Type, 'User')
+    assert.match(fieldsOf(send.sent.at(-1)).ID, /Perpetrator = Unknown/)
+    await remove(r)
+    assert.match(fieldsOf(send.sent.at(-1)).ID, /Perpetrator = Unknown/)
+  }
 })

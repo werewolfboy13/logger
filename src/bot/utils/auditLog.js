@@ -41,24 +41,41 @@ function changeOf (entry, key) {
   return entry?.changes?.find(c => c.key === key)
 }
 
-// Whether an entry's changes fit a change the bot saw. fits maps each audit-log key that changed to a
-// test of a new value ((value) => boolean, against the setting as copied at the event). The entry fits
-// when it has one of those keys, and no change it has for one of those keys sets a different value. So
-// of two people who changed the same setting moments apart, each is credited only with their own value.
-// discord.js leaves `new` out when Discord sends no new value (a value cleared, such as a topic or an
-// icon removed); fits reads a missing value as cleared, so a later clear does not fit an earlier set.
+// Whether an entry's changes fit a change the bot saw.
 //
-// anyKey: only changes with no audit-log key (a role's emoji, a server's features) were seen, so an
-// entry with none of the keys may still be this one. (When a setting with a key changed too, the
-// entry for the event has that key, so the caller leaves anyKey off.) Such an entry must not change a
-// setting that did not change here: unchanged maps the audit-log keys of those settings to a test of
-// whether a change of that key alters the setting ((change) => boolean; by default any change of the
-// key does). An entry for this event cannot have changed a setting the event shows as unchanged.
-function changesFit (entry, fits, anyKey = false, unchanged = new Map()) {
+// fits maps each audit-log key that changed to a test of one change of that key ({ key, old, new }):
+// whether that change is this one (against the settings as copied at the event, before and after).
+// discord.js leaves `new` out when Discord sends no new value (a value cleared, such as a topic or an
+// icon removed), and `old` when it sends no old value; each test reads a missing value as cleared, and
+// compares an old value only when the entry has one. So of two people who changed the same setting
+// moments apart, each is credited only with their own change, and a quick revert (A sets X, B tries Y
+// and sets X back) is not credited for the first change, as its old value differs.
+//
+// options:
+//   optional  keys in fits that Discord may or may not log (a role's emoji, a server's features): when
+//             an entry has one, its change must fit too, but it does not count as having a key of this
+//             event, which only the other keys do.
+//   anyKey    only changes with no key (or only optional keys) were seen, so an entry with none of the
+//             other keys may still be this one. (When a setting with a key changed too, the entry for
+//             the event has that key, so the caller leaves anyKey off.) Such an entry must not change
+//             a setting that did not change here.
+//   unchanged maps the audit-log keys of the settings that did not change here to a test of whether a
+//             change of that key alters the setting ((change) => boolean; by default any change of the
+//             key does). An entry for this event cannot have changed a setting the event shows as
+//             unchanged. Used only with anyKey.
+function changesFit (entry, fits, { optional = new Set(), anyKey = false, unchanged = new Map() } = {}) {
   const changes = entry.changes ?? []
   const shared = changes.filter(c => fits.has(c.key))
-  if (!shared.length) return anyKey && !changes.some(c => unchanged.has(c.key) && (unchanged.get(c.key)?.(c) ?? true))
-  return shared.every(c => fits.get(c.key)(c.new))
+  if (!shared.every(c => fits.get(c.key)(c))) return false
+  if (shared.some(c => !optional.has(c.key))) return true
+  return anyKey && !changes.some(c => unchanged.has(c.key) && (unchanged.get(c.key)?.(c) ?? true))
 }
 
-module.exports = { findAuditEntry, changeOf, changesFit, AuditLogEvent }
+// A fits test (see changesFit) for a setting: read turns an audit-log value into the setting's value
+// (a missing one included), and same compares two values of the setting. The new value must be the
+// setting as it is now, and the old one, when the entry has it, as it was.
+function fitsSetting ({ now, was, read = v => v, same = (a, b) => a === b }) {
+  return c => same(read(c.new), now) && (!('old' in c) || same(read(c.old), was))
+}
+
+module.exports = { findAuditEntry, changeOf, changesFit, fitsSetting, AuditLogEvent }

@@ -437,7 +437,7 @@ test('credit: a role emoji change is not credited to a later rename of the role 
 
 test('credit: a features change Discord made itself is not credited to an unrelated server rename', async () => {
   const { client, guild } = setup()
-  const [oldGuild, newGuild] = emitted(client, Events.GuildUpdate, () => client.actions.GuildUpdate.handle({ id: '100', features: ['ANIMATED_ICON', 'INVITE_SPLASH'] }))
+  const [oldGuild, newGuild] = emitted(client, Events.GuildUpdate, () => client.actions.GuildUpdate.handle({ id: '100', features: ['AUTO_MODERATION'] }))
   const pages = [
     pageOf(guild, []),
     pageOf(guild, [{ at: T0 + 1000, user_id: '402', action_type: AuditLogEvent.GuildUpdate, target_id: '100', changes: [{ key: 'name', old_value: 'G', new_value: 'Other' }] }])
@@ -520,8 +520,8 @@ test('a role colour edit logged under colors is matched by its primary colour', 
   assert.equal(fieldsOf(send.sent[0]).Color, 'Now: #123456\nWas: #0000ff')
   assert.match(idOf(send.sent[0]), /Perpetrator = 401/)
 
-  // With an emoji change (no key), a colors entry that changes only the second colour does not change
-  // the colour compared, so it may be this one; one that changes the main colour is not.
+  // With an emoji change (no key), a colors entry that changes any colour is not this one: the event
+  // shows all three unchanged. One that changes none may be (it changes nothing the event shows).
   const [oldRole2, role2] = emitted(client, Events.GuildRoleUpdate, () => client.actions.GuildRoleUpdate.handle({ guild_id: '100', role: rawRole('500', 'Mods', { color: 0x123456, colors: colors(0x123456), unicode_emoji: '🔥' }) }))
   const fits = async changes => {
     guild.fetchAuditLogs = async () => pageOf(guild, [{ at: T0, user_id: '401', action_type: AuditLogEvent.RoleUpdate, target_id: '500', changes }])
@@ -529,8 +529,9 @@ test('a role colour edit logged under colors is matched by its primary colour', 
     await load('guildRoleUpdate').createHandler(deps(out, { now: () => T0 }))(oldRole2, role2)
     return /Perpetrator = 401/.test(idOf(out.sent[0]))
   }
-  assert.equal(await fits([{ key: 'colors', old_value: colors(0x123456), new_value: colors(0x123456, 0xff0000) }]), true)
+  assert.equal(await fits([{ key: 'colors', old_value: colors(0x123456), new_value: colors(0x123456, 0xff0000) }]), false)
   assert.equal(await fits([{ key: 'colors', old_value: colors(0x123456), new_value: colors(0xabcdef) }]), false)
+  assert.equal(await fits([{ key: 'colors', old_value: colors(0x123456), new_value: colors(0x123456) }]), true)
 })
 
 // review round 3
@@ -543,13 +544,14 @@ function fakeAudit (guild, visibleAt, clocks) {
 const mods = { id: '500', type: '0', role_name: 'Mods' }
 
 // Discord's entry for an overwrite change lists only the side (allow or deny) that changed. A (401)
-// changes one side, B (402) the other 5 s later, and B's entry is late: A's entry still shows the value
-// of its side, but it does not change a side that changed in B's event.
+// changes one side, B (402) the other 2 s later, and B's entry is late: A's entry still shows the value
+// of its side, but it does not change a side that changed in B's event. (A's entry has no old value
+// here, so only that check tells them apart; with one, the old value would not fit either.)
 test('credit: a deny-only overwrite change is not credited to an earlier allow-only change by someone else', async () => {
   const { client, guild } = setup()
   client.actions.ChannelUpdate.handle(rawChannel({ permission_overwrites: [{ id: '500', type: 0, allow: String(P.ViewChannel), deny: '0' }] }))
   const { old, updated } = client.actions.ChannelUpdate.handle(rawChannel({ permission_overwrites: [{ id: '500', type: 0, allow: String(P.ViewChannel), deny: String(P.AddReactions) }] }))
-  const a = { at: T0 - 5000, user_id: '401', action_type: AuditLogEvent.ChannelOverwriteUpdate, target_id: '600', options: mods, changes: [{ key: 'allow', old_value: String(P.ViewChannel | P.SendMessages), new_value: String(P.ViewChannel) }] }
+  const a = { at: T0 - 2000, user_id: '401', action_type: AuditLogEvent.ChannelOverwriteUpdate, target_id: '600', options: mods, changes: [{ key: 'allow', new_value: String(P.ViewChannel) }] }
   const b = { at: T0 - 50, user_id: '402', action_type: AuditLogEvent.ChannelOverwriteUpdate, target_id: '600', options: mods, changes: [{ key: 'deny', old_value: '0', new_value: String(P.AddReactions) }] }
   fakeAudit(guild, clock => clock >= T0 + 500 ? [b, a] : [a], [T0 + 10, T0 + 3010])
   const send = recorder()
@@ -562,7 +564,7 @@ test('credit: an allow-only overwrite change is not credited to an earlier deny-
   const { client, guild } = setup()
   client.actions.ChannelUpdate.handle(rawChannel({ permission_overwrites: [{ id: '500', type: 0, allow: String(P.ViewChannel | P.SendMessages), deny: String(P.AddReactions) }] }))
   const { old, updated } = client.actions.ChannelUpdate.handle(rawChannel({ permission_overwrites: [{ id: '500', type: 0, allow: String(P.ViewChannel | P.SendMessages | P.AttachFiles), deny: String(P.AddReactions) }] }))
-  const a = { at: T0 - 5000, user_id: '401', action_type: AuditLogEvent.ChannelOverwriteUpdate, target_id: '600', options: mods, changes: [{ key: 'deny', old_value: '0', new_value: String(P.AddReactions) }] }
+  const a = { at: T0 - 2000, user_id: '401', action_type: AuditLogEvent.ChannelOverwriteUpdate, target_id: '600', options: mods, changes: [{ key: 'deny', new_value: String(P.AddReactions) }] }
   const b = { at: T0 - 50, user_id: '402', action_type: AuditLogEvent.ChannelOverwriteUpdate, target_id: '600', options: mods, changes: [{ key: 'allow', old_value: String(P.ViewChannel | P.SendMessages), new_value: String(P.ViewChannel | P.SendMessages | P.AttachFiles) }] }
   fakeAudit(guild, clock => clock >= T0 + 500 ? [b, a] : [a], [T0 + 10, T0 + 3010])
   const send = recorder()
@@ -574,7 +576,7 @@ test('credit: an overwrite update is not credited to an entry that changed neith
   const { client, guild } = setup()
   const { old, updated } = client.actions.ChannelUpdate.handle(rawChannel({ permission_overwrites: [{ id: '500', type: 0, allow: String(P.ViewChannel), deny: '0' }] }))
   const b = { at: T0 - 50, user_id: '401', action_type: AuditLogEvent.ChannelOverwriteUpdate, target_id: '600', options: mods, changes: [{ key: 'allow', old_value: String(P.ViewChannel | P.SendMessages), new_value: String(P.ViewChannel) }] }
-  const c = { at: T0 - 4000, user_id: '402', action_type: AuditLogEvent.ChannelOverwriteUpdate, target_id: '600', options: mods, changes: [] }
+  const c = { at: T0 - 2000, user_id: '402', action_type: AuditLogEvent.ChannelOverwriteUpdate, target_id: '600', options: mods, changes: [] }
   fakeAudit(guild, clock => clock >= T0 + 500 ? [b, c] : [c], [T0 + 10, T0 + 3010])
   const send = recorder()
   await load('channelUpdate').createHandler({ client: clientFor(client), ...deps(send, { now: () => T0 }) })(old, updated)
@@ -610,7 +612,7 @@ test('credit: a server rename with a features change is not credited to a later 
 // later. The features event shows that setting unchanged, so that entry is not for it.
 test('credit: a features change Discord made is not credited to a later banner change by someone else', async () => {
   const { client, guild } = setup()
-  const [oldGuild, newGuild] = emitted(client, Events.GuildUpdate, () => client.actions.GuildUpdate.handle({ id: '100', features: ['ANIMATED_ICON', 'BANNER'] }))
+  const [oldGuild, newGuild] = emitted(client, Events.GuildUpdate, () => client.actions.GuildUpdate.handle({ id: '100', features: ['AUTO_MODERATION'] }))
   assert.equal(oldGuild.banner, newGuild.banner)
   const c = { at: T0 + 1000, user_id: '402', action_type: AuditLogEvent.GuildUpdate, target_id: '100', changes: [{ key: 'banner_hash', new_value: 'b1' }] }
   fakeAudit(guild, clock => clock >= T0 + 2000 ? [c] : [], [T0 + 10, T0 + 3010])
@@ -621,7 +623,7 @@ test('credit: a features change Discord made is not credited to a later banner c
 
 test('credit: the system channel flags an update repeats unchanged are held against a later change of them', async () => {
   const { client, guild } = setup(undefined, { system_channel_flags: 4 })
-  const [oldGuild, newGuild] = emitted(client, Events.GuildUpdate, () => client.actions.GuildUpdate.handle({ id: '100', features: ['ANIMATED_ICON'], system_channel_flags: 4 }))
+  const [oldGuild, newGuild] = emitted(client, Events.GuildUpdate, () => client.actions.GuildUpdate.handle({ id: '100', features: ['AUTO_MODERATION'], system_channel_flags: 4 }))
   assert.notEqual(oldGuild.systemChannelFlags, newGuild.systemChannelFlags, 'a new bit field')
   assert.equal(oldGuild.systemChannelFlags.bitfield, newGuild.systemChannelFlags.bitfield)
   const c = { at: T0 + 1000, user_id: '402', action_type: AuditLogEvent.GuildUpdate, target_id: '100', changes: [{ key: 'system_channel_flags', old_value: 4, new_value: 5 }] }
@@ -649,3 +651,293 @@ test('credit: a server description set by A is not credited to B, who cleared it
   assert.equal(fieldsOf(send.sent[0])['Server Description'], '► Now: **rules**\n► Was: **old**')
   assert.equal(send.sent[0].embeds[0].author.name, 'name401')
 })
+
+// review round 4
+
+// A fake GET /audit-logs like fakeAudit, that also counts the fetches.
+function countedAudit (guild, visibleAt, clocks) {
+  const calls = []
+  guild.fetchAuditLogs = async ({ type, limit = 50 } = {}) => {
+    calls.push(type)
+    return pageOf(guild, visibleAt(clocks.length ? clocks.shift() : Infinity).filter(e => type === undefined || e.action_type === type).slice(0, limit))
+  }
+  return calls
+}
+const colors = (primary, secondary = null) => ({ primary_color: primary, secondary_color: secondary, tertiary_color: null })
+
+// A long features list is shown cut at 450 characters; a change past the cut is still one.
+test('a features change past the 450-character cut is logged, with what was added', async () => {
+  const many = ['ANIMATED_BANNER', 'ANIMATED_ICON', 'AUTO_MODERATION', 'BANNER', 'COMMUNITY', 'CREATOR_MONETIZABLE_PROVISIONAL', 'CREATOR_STORE_PAGE', 'DISCOVERABLE', 'ENABLED_DISCOVERABLE_BEFORE', 'GUILD_ONBOARDING', 'GUILD_ONBOARDING_EVER_ENABLED', 'GUILD_ONBOARDING_HAS_PROMPTS', 'GUILD_SERVER_GUIDE', 'GUILD_WEB_PAGE_VANITY_URL', 'INVITE_SPLASH', 'MEMBER_PROFILES', 'MEMBER_VERIFICATION_GATE_ENABLED', 'NEWS', 'PARTNERED', 'PREVIEW_ENABLED', 'ROLE_ICONS', 'SEVEN_DAY_THREAD_ARCHIVE', 'SOUNDBOARD', 'THREE_DAY_THREAD_ARCHIVE', 'TICKETED_EVENTS_ENABLED', 'VANITY_URL', 'VERIFIED', 'VIP_REGIONS']
+  assert.ok(many.join(', ').length > 450)
+  const { client, guild } = setup(undefined, { features: many })
+  const [oldGuild, newGuild] = emitted(client, Events.GuildUpdate, () => client.actions.GuildUpdate.handle({ id: '100', features: [...many, 'WELCOME_SCREEN_ENABLED'] }))
+  countedAudit(guild, () => [{ at: T0, user_id: '401', action_type: AuditLogEvent.GuildUpdate, target_id: '100', changes: [] }], [])
+  const send = recorder()
+  await load('guildUpdate').createHandler(deps(send, { now: () => T0 }))(oldGuild, newGuild)
+  assert.equal(send.sent.length, 1)
+  assert.equal(fieldsOf(send.sent[0])['Features ⚠ WARNING: This isn\'t changed very often!'], '► Added: **WELCOME_SCREEN_ENABLED**\n► Removed: **None**')
+})
+
+// A role's second and third colours, flags and position are not shown, but the event's copy has them:
+// with an emoji change (no key), an entry changing one it shows unchanged is not for it.
+for (const [label, bChanges] of [
+  ['only the second colour', [{ key: 'colors', old_value: colors(255), new_value: colors(255, 0xff0000) }]],
+  ['only the role flags', [{ key: 'flags', old_value: 0, new_value: 1 }]],
+  ['only the position', [{ key: 'position', old_value: 1, new_value: 2 }]]
+]) {
+  test(`credit: a role emoji change is not credited to a later edit of ${label} by someone else`, async () => {
+    const { client, guild } = setup()
+    client.actions.GuildRoleUpdate.handle({ guild_id: '100', role: rawRole('500', 'Mods', { color: 255, colors: colors(255), flags: 0 }) })
+    const [oldRole, role] = emitted(client, Events.GuildRoleUpdate, () => client.actions.GuildRoleUpdate.handle({ guild_id: '100', role: rawRole('500', 'Mods', { color: 255, colors: colors(255), flags: 0, unicode_emoji: '🔥' }) }))
+    const a = { at: T0 - 100, user_id: '401', action_type: AuditLogEvent.RoleUpdate, target_id: '500', changes: [] }
+    const b = { at: T0 + 1000, user_id: '402', action_type: AuditLogEvent.RoleUpdate, target_id: '500', changes: bChanges }
+    fakeAudit(guild, clock => clock >= T0 + 2000 ? [b, a] : [], [T0 + 10, T0 + 3010])
+    const send = recorder()
+    await load('guildRoleUpdate').createHandler(deps(send, { now: () => T0 }))(oldRole, role)
+    assert.equal(fieldsOf(send.sent[0])['Unicode Emoji'], 'Now: 🔥\nWas: None')
+    assert.match(idOf(send.sent[0]), /Perpetrator = 401/)
+  })
+}
+
+// B edited only the second colour 1 s before A's emoji change, and A's entry is late: the first look
+// sees only B's entry, which is not this one, so the bot looks again.
+test('credit: a role emoji change whose entry is late is not credited to an earlier second-colour edit', async () => {
+  const { client, guild } = setup()
+  client.actions.GuildRoleUpdate.handle({ guild_id: '100', role: rawRole('500', 'Mods', { color: 255, colors: colors(255, 0xff0000) }) })
+  const [oldRole, role] = emitted(client, Events.GuildRoleUpdate, () => client.actions.GuildRoleUpdate.handle({ guild_id: '100', role: rawRole('500', 'Mods', { color: 255, colors: colors(255, 0xff0000), unicode_emoji: '🔥' }) }))
+  const b = { at: T0 - 1000, user_id: '402', action_type: AuditLogEvent.RoleUpdate, target_id: '500', changes: [{ key: 'colors', old_value: colors(255), new_value: colors(255, 0xff0000) }] }
+  const a = { at: T0 - 50, user_id: '401', action_type: AuditLogEvent.RoleUpdate, target_id: '500', changes: [] }
+  fakeAudit(guild, clock => clock >= T0 + 500 ? [a, b] : [b], [T0 + 10, T0 + 3010])
+  const send = recorder()
+  await load('guildRoleUpdate').createHandler(deps(send, { now: () => T0 }))(oldRole, role)
+  assert.match(idOf(send.sent[0]), /Perpetrator = 401/)
+})
+
+// A changes the main colour and A's entry is late; B changes only the second colour 1 s later. B's
+// colors entry still carries the main colour A set, but does not change it.
+test('credit: a main-colour change is not credited to a later edit of only the second colour', async () => {
+  const { client, guild } = setup()
+  client.actions.GuildRoleUpdate.handle({ guild_id: '100', role: rawRole('500', 'Mods', { color: 255, colors: colors(255) }) })
+  const [oldRole, role] = emitted(client, Events.GuildRoleUpdate, () => client.actions.GuildRoleUpdate.handle({ guild_id: '100', role: rawRole('500', 'Mods', { color: 0x123456, colors: colors(0x123456) }) }))
+  const a = { at: T0 - 100, user_id: '401', action_type: AuditLogEvent.RoleUpdate, target_id: '500', changes: [{ key: 'colors', old_value: colors(255), new_value: colors(0x123456) }] }
+  const b = { at: T0 + 1000, user_id: '402', action_type: AuditLogEvent.RoleUpdate, target_id: '500', changes: [{ key: 'colors', old_value: colors(0x123456), new_value: colors(0x123456, 0xff0000) }] }
+  fakeAudit(guild, clock => clock >= T0 + 2000 ? [b, a] : [], [T0 + 10, T0 + 3010])
+  const send = recorder()
+  await load('guildRoleUpdate').createHandler(deps(send, { now: () => T0 }))(oldRole, role)
+  assert.equal(fieldsOf(send.sent[0]).Color, 'Now: #123456\nWas: #0000ff')
+  assert.match(idOf(send.sent[0]), /Perpetrator = 401/)
+})
+
+// If Discord logs the emoji as unicode_emoji, a later emoji change by someone else has another value.
+test('credit: a role emoji change is not credited to a later unicode_emoji entry with another emoji', async () => {
+  const { client, guild } = setup()
+  const [oldRole, role] = emitted(client, Events.GuildRoleUpdate, () => client.actions.GuildRoleUpdate.handle({ guild_id: '100', role: rawRole('500', 'Mods', { color: 255, unicode_emoji: '🔥' }) }))
+  const a = { at: T0 - 100, user_id: '401', action_type: AuditLogEvent.RoleUpdate, target_id: '500', changes: [{ key: 'unicode_emoji', new_value: '🔥' }] }
+  const b = { at: T0 + 1000, user_id: '402', action_type: AuditLogEvent.RoleUpdate, target_id: '500', changes: [{ key: 'unicode_emoji', old_value: '🔥', new_value: '🌊' }] }
+  fakeAudit(guild, clock => clock >= T0 + 2000 ? [b, a] : [], [T0 + 10, T0 + 3010])
+  const send = recorder()
+  await load('guildRoleUpdate').createHandler(deps(send, { now: () => T0 }))(oldRole, role)
+  assert.match(idOf(send.sent[0]), /Perpetrator = 401/)
+})
+
+// The same for a server's features, if Discord logs them.
+test('credit: a features change is not credited to a later features entry with other features', async () => {
+  const { client, guild } = setup(undefined, { features: ['NEWS'] })
+  const [oldGuild, newGuild] = emitted(client, Events.GuildUpdate, () => client.actions.GuildUpdate.handle({ id: '100', features: ['COMMUNITY', 'NEWS'] }))
+  const a = { at: T0 - 100, user_id: '401', action_type: AuditLogEvent.GuildUpdate, target_id: '100', changes: [{ key: 'features', old_value: ['NEWS'], new_value: ['NEWS', 'COMMUNITY'] }] }
+  const b = { at: T0 + 1000, user_id: '402', action_type: AuditLogEvent.GuildUpdate, target_id: '100', changes: [{ key: 'features', old_value: ['COMMUNITY', 'NEWS'], new_value: ['NEWS'] }] }
+  fakeAudit(guild, clock => clock >= T0 + 2000 ? [b, a] : [], [T0 + 10, T0 + 3010])
+  const send = recorder()
+  await load('guildUpdate').createHandler(deps(send, { now: () => T0 }))(oldGuild, newGuild)
+  assert.equal(send.sent[0].embeds[0].author.name, 'name401')
+})
+
+// A turns NSFW on, C off, B on again; B's entry is late. A's entry has B's value, but is older than the
+// window.
+test('credit: a channel change is not credited to an entry for the same change older than 3 s', async () => {
+  const { client, guild } = setup()
+  client.actions.ChannelUpdate.handle(rawChannel({ nsfw: false }))
+  const { old, updated } = client.actions.ChannelUpdate.handle(rawChannel({ nsfw: true }))
+  const a = { at: T0 - 3500, user_id: '401', action_type: AuditLogEvent.ChannelUpdate, target_id: '600', changes: [{ key: 'nsfw', old_value: false, new_value: true }] }
+  const b = { at: T0 - 50, user_id: '402', action_type: AuditLogEvent.ChannelUpdate, target_id: '600', changes: [{ key: 'nsfw', old_value: false, new_value: true }] }
+  fakeAudit(guild, clock => clock >= T0 + 500 ? [b, a] : [a], [T0 + 10, T0 + 3010])
+  const send = recorder()
+  await load('channelUpdate').createHandler({ client: clientFor(client), ...deps(send, { now: () => T0 }) })(old, updated)
+  assert.match(idOf(send.sent[0]), /User = 402/)
+})
+
+// An entry that fits in every respect but its age is not this change: without one, a channel update is
+// logged as unknown, a role update with an unknown perpetrator, and a server update not at all.
+test('an entry older than the 3 s window is not taken, for channel, role and server updates', async () => {
+  const stale = { at: T0 - 3500, user_id: '401' }
+  {
+    const { client, guild } = setup()
+    const { old, updated } = client.actions.ChannelUpdate.handle(rawChannel({ name: 'alpha', permission_overwrites: [{ id: '500', type: 0, allow: String(P.ViewChannel | P.SendMessages), deny: '0' }] }))
+    countedAudit(guild, () => [{ ...stale, action_type: AuditLogEvent.ChannelUpdate, target_id: '600', changes: [{ key: 'name', old_value: 'general', new_value: 'alpha' }] }], [])
+    const send = recorder()
+    await load('channelUpdate').createHandler({ client: clientFor(client), ...deps(send, { now: () => T0 }) })(old, updated)
+    assert.match(idOf(send.sent[0]), /User = Unknown, no audit log entry/)
+  }
+  {
+    const { client, guild } = setup()
+    const [oldRole, role] = emitted(client, Events.GuildRoleUpdate, () => client.actions.GuildRoleUpdate.handle({ guild_id: '100', role: rawRole('500', 'Moderators', { color: 255 }) }))
+    countedAudit(guild, () => [{ ...stale, action_type: AuditLogEvent.RoleUpdate, target_id: '500', changes: [{ key: 'name', old_value: 'Mods', new_value: 'Moderators' }] }], [])
+    const send = recorder()
+    await load('guildRoleUpdate').createHandler(deps(send, { now: () => T0 }))(oldRole, role)
+    assert.match(idOf(send.sent[0]), /Perpetrator = Unknown/)
+  }
+  {
+    const { client, guild } = setup()
+    const [oldGuild, newGuild] = emitted(client, Events.GuildUpdate, () => client.actions.GuildUpdate.handle({ id: '100', name: 'X' }))
+    countedAudit(guild, () => [{ ...stale, action_type: AuditLogEvent.GuildUpdate, target_id: '100', changes: [{ key: 'name', old_value: 'G', new_value: 'X' }] }], [])
+    const send = recorder()
+    await load('guildUpdate').createHandler(deps(send, { now: () => T0 }))(oldGuild, newGuild)
+    assert.equal(send.sent.length, 0)
+  }
+})
+
+// A renames the server to X (entry late); B tries Y and sets X back. B's revert has X as its new value,
+// but its old value (Y) is not what the server had (G).
+test('credit: a server rename is not credited to someone else\'s quick revert to the same name', async () => {
+  const { client, guild } = setup()
+  const [oldGuild, newGuild] = emitted(client, Events.GuildUpdate, () => client.actions.GuildUpdate.handle({ id: '100', name: 'X' }))
+  const a = { at: T0 - 100, user_id: '401', action_type: AuditLogEvent.GuildUpdate, target_id: '100', changes: [{ key: 'name', old_value: 'G', new_value: 'X' }] }
+  const b1 = { at: T0 + 500, user_id: '402', action_type: AuditLogEvent.GuildUpdate, target_id: '100', changes: [{ key: 'name', old_value: 'X', new_value: 'Y' }] }
+  const b2 = { at: T0 + 1500, user_id: '402', action_type: AuditLogEvent.GuildUpdate, target_id: '100', changes: [{ key: 'name', old_value: 'Y', new_value: 'X' }] }
+  fakeAudit(guild, clock => clock >= T0 + 2000 ? [b2, b1, a] : [], [T0 + 10, T0 + 3010])
+  const send = recorder()
+  await load('guildUpdate').createHandler(deps(send, { now: () => T0 }))(oldGuild, newGuild)
+  assert.equal(send.sent[0].embeds[0].author.name, 'name401')
+})
+
+// The same quick revert for a role and a channel setting.
+test('credit: a role or channel rename is not credited to someone else\'s quick revert to the same name', async () => {
+  {
+    const { client, guild } = setup()
+    const [oldRole, role] = emitted(client, Events.GuildRoleUpdate, () => client.actions.GuildRoleUpdate.handle({ guild_id: '100', role: rawRole('500', 'X', { color: 255 }) }))
+    const a = { at: T0 - 100, user_id: '401', action_type: AuditLogEvent.RoleUpdate, target_id: '500', changes: [{ key: 'name', old_value: 'Mods', new_value: 'X' }] }
+    const b = { at: T0 + 1500, user_id: '402', action_type: AuditLogEvent.RoleUpdate, target_id: '500', changes: [{ key: 'name', old_value: 'Y', new_value: 'X' }] }
+    fakeAudit(guild, clock => clock >= T0 + 2000 ? [b, a] : [], [T0 + 10, T0 + 3010])
+    const send = recorder()
+    await load('guildRoleUpdate').createHandler(deps(send, { now: () => T0 }))(oldRole, role)
+    assert.match(idOf(send.sent[0]), /Perpetrator = 401/)
+  }
+  {
+    const { client, guild } = setup()
+    const { old, updated } = client.actions.ChannelUpdate.handle(rawChannel({ name: 'x', permission_overwrites: [{ id: '500', type: 0, allow: String(P.ViewChannel | P.SendMessages), deny: '0' }] }))
+    const a = { at: T0 - 100, user_id: '401', action_type: AuditLogEvent.ChannelUpdate, target_id: '600', changes: [{ key: 'name', old_value: 'general', new_value: 'x' }] }
+    const b = { at: T0 + 1500, user_id: '402', action_type: AuditLogEvent.ChannelUpdate, target_id: '600', changes: [{ key: 'name', old_value: 'y', new_value: 'x' }] }
+    fakeAudit(guild, clock => clock >= T0 + 2000 ? [b, a] : [], [T0 + 10, T0 + 3010])
+    const send = recorder()
+    await load('channelUpdate').createHandler({ client: clientFor(client), ...deps(send, { now: () => T0 }) })(old, updated)
+    assert.match(idOf(send.sent[0]), /User = 401/)
+  }
+})
+
+// Two channels may share a name: the server's channels are compared by id, and shown by name.
+test('a server channel setting moved to another channel with the same name is logged, and matched by id', async () => {
+  const { client, guild } = setup([rawChannel({ id: '601', name: 'rules' }), rawChannel({ id: '602', name: 'rules' })], { rules_channel_id: '601' })
+  const [oldGuild, newGuild] = emitted(client, Events.GuildUpdate, () => client.actions.GuildUpdate.handle({ id: '100', rules_channel_id: '602' }))
+  const a = { at: T0 - 100, user_id: '401', action_type: AuditLogEvent.GuildUpdate, target_id: '100', changes: [{ key: 'rules_channel_id', old_value: '601', new_value: '602' }] }
+  // someone moves it back to the first channel called rules
+  const b = { at: T0 + 1000, user_id: '402', action_type: AuditLogEvent.GuildUpdate, target_id: '100', changes: [{ key: 'rules_channel_id', new_value: '601' }] }
+  fakeAudit(guild, clock => clock >= T0 + 2000 ? [b, a] : [], [T0 + 10, T0 + 3010])
+  const send = recorder()
+  await load('guildUpdate').createHandler(deps(send, { now: () => T0 }))(oldGuild, newGuild)
+  assert.equal(fieldsOf(send.sent[0])['Rules Channel Location'], '► Now: **rules**\n► Was: **rules**')
+  assert.equal(send.sent[0].embeds[0].author.name, 'name401')
+})
+
+// Once Discord has sent the widget settings, a widget channel of null is known: none.
+test('credit: a features change holds a known empty widget channel against a later change of it', async () => {
+  const { client, guild } = setup(undefined, { widget_enabled: true, widget_channel_id: null })
+  const [oldGuild, newGuild] = emitted(client, Events.GuildUpdate, () => client.actions.GuildUpdate.handle({ id: '100', features: ['AUTO_MODERATION'], widget_enabled: true, widget_channel_id: null }))
+  const c = { at: T0 + 1000, user_id: '402', action_type: AuditLogEvent.GuildUpdate, target_id: '100', changes: [{ key: 'widget_channel_id', new_value: '601' }] }
+  fakeAudit(guild, clock => clock >= T0 + 2000 ? [c] : [], [T0 + 10, T0 + 3010])
+  const send = recorder()
+  await load('guildUpdate').createHandler(deps(send, { now: () => T0 }))(oldGuild, newGuild)
+  assert.equal(send.sent.length, 0)
+})
+
+// Boost perks have no entry: the bot looks once. Any other feature may be a moderator's, and keeps the
+// second look.
+test('a features change of only boost perks looks once for an entry; any other feature looks twice', async () => {
+  for (const [features, looks] of [[['ANIMATED_ICON', 'BANNER'], 1], [['ANIMATED_ICON', 'COMMUNITY'], 2], [['AUTO_MODERATION'], 2]]) {
+    const { client, guild } = setup()
+    const [oldGuild, newGuild] = emitted(client, Events.GuildUpdate, () => client.actions.GuildUpdate.handle({ id: '100', features }))
+    const calls = countedAudit(guild, () => [], [])
+    const send = recorder()
+    await load('guildUpdate').createHandler(deps(send, { now: () => T0 }))(oldGuild, newGuild)
+    assert.equal(calls.length, looks, features.join())
+    assert.equal(send.sent.length, 0)
+  }
+  // a perk removed counts too, and a perk changed with a setting keeps the second look
+  const { client, guild } = setup(undefined, { features: ['BANNER'] })
+  const [oldGuild, newGuild] = emitted(client, Events.GuildUpdate, () => client.actions.GuildUpdate.handle({ id: '100', features: [] }))
+  const calls = countedAudit(guild, () => [], [])
+  await load('guildUpdate').createHandler(deps(recorder(), { now: () => T0 }))(oldGuild, newGuild)
+  assert.equal(calls.length, 1)
+  const [oldGuild2, newGuild2] = emitted(client, Events.GuildUpdate, () => client.actions.GuildUpdate.handle({ id: '100', features: ['BANNER'], name: 'Y' }))
+  const calls2 = countedAudit(guild, () => [], [])
+  await load('guildUpdate').createHandler(deps(recorder(), { now: () => T0 }))(oldGuild2, newGuild2)
+  assert.equal(calls2.length, 2)
+})
+
+// A creates an overwrite that allows View Channel (entry late); B removes it and creates it again with
+// nothing set. Discord leaves the allow out of B's entry (or sends it without a value), read as none,
+// so it does not fit A's.
+test('credit: a created overwrite is not credited to a later create of it whose entry leaves the allow out', async () => {
+  const { client, guild } = setup([rawChannel()])
+  const { old, updated } = client.actions.ChannelUpdate.handle(rawChannel({ permission_overwrites: [{ id: '500', type: 0, allow: String(P.ViewChannel), deny: '0' }] }))
+  const a = { at: T0 - 100, user_id: '401', action_type: AuditLogEvent.ChannelOverwriteCreate, target_id: '600', options: mods, changes: [{ key: 'id', new_value: '500' }, { key: 'type', new_value: 0 }, { key: 'allow', new_value: String(P.ViewChannel) }, { key: 'deny', new_value: '0' }] }
+  for (const allow of [[], [{ key: 'allow' }]]) {
+    const b = { at: T0 + 1500, user_id: '402', action_type: AuditLogEvent.ChannelOverwriteCreate, target_id: '600', options: mods, changes: [{ key: 'id', new_value: '500' }, { key: 'type', new_value: 0 }, ...allow] }
+    fakeAudit(guild, clock => clock >= T0 + 2000 ? [b, a] : [], [T0 + 10, T0 + 3010])
+    const send = recorder()
+    await load('channelUpdate').createHandler({ client: clientFor(client), ...deps(send, { now: () => T0 }) })(old, updated)
+    assert.match(idOf(send.sent[0]), /User = 401/)
+  }
+})
+
+// A colour change of a gradient role, logged under colors with the second colour unchanged, is credited.
+test('a main-colour change of a gradient role is credited to its colors entry', async () => {
+  const { client, guild } = setup()
+  client.actions.GuildRoleUpdate.handle({ guild_id: '100', role: rawRole('500', 'Mods', { color: 255, colors: colors(255, 0xff0000) }) })
+  const [oldRole, role] = emitted(client, Events.GuildRoleUpdate, () => client.actions.GuildRoleUpdate.handle({ guild_id: '100', role: rawRole('500', 'Mods', { color: 0x123456, colors: colors(0x123456, 0xff0000) }) }))
+  fakeAudit(guild, () => [{ at: T0, user_id: '401', action_type: AuditLogEvent.RoleUpdate, target_id: '500', changes: [{ key: 'colors', old_value: colors(255, 0xff0000), new_value: colors(0x123456, 0xff0000) }] }], [T0 + 10])
+  const send = recorder()
+  await load('guildRoleUpdate').createHandler(deps(send, { now: () => T0 }))(oldRole, role)
+  assert.match(idOf(send.sent[0]), /Perpetrator = 401/)
+})
+
+// Each server setting not shown, on real objects: changed with the features, the entry with its key is
+// for it; repeated unchanged, an entry changing it is not.
+for (const [field, key, v0, v1] of [
+  ['banner', 'banner_hash', 'b0', 'b1'],
+  ['vanity_url_code', 'vanity_url_code', 'old', 'new'],
+  ['system_channel_flags', 'system_channel_flags', 4, 5],
+  ['premium_progress_bar_enabled', 'premium_progress_bar_enabled', false, true],
+  ['safety_alerts_channel_id', 'safety_alerts_channel_id', '601', '602'],
+  ['discovery_splash', 'discovery_splash_hash', 'd0', 'd1'],
+  ['owner_id', 'owner_id', '700', '701'],
+  ['widget_channel_id', 'widget_channel_id', '601', '602']
+]) {
+  test(`a features change with ${field}: its entry is credited when it changed, and held when it did not`, async () => {
+    {
+      const { client, guild } = setup(undefined, { [field]: v0 })
+      const [oldGuild, newGuild] = emitted(client, Events.GuildUpdate, () => client.actions.GuildUpdate.handle({ id: '100', features: ['AUTO_MODERATION'], [field]: v1 }))
+      fakeAudit(guild, () => [{ at: T0, user_id: '401', action_type: AuditLogEvent.GuildUpdate, target_id: '100', changes: [{ key, old_value: v0, new_value: v1 }] }], [T0 + 10])
+      const send = recorder()
+      await load('guildUpdate').createHandler(deps(send, { now: () => T0 }))(oldGuild, newGuild)
+      assert.equal(send.sent[0]?.embeds[0].author.name, 'name401')
+    }
+    {
+      const { client, guild } = setup(undefined, { [field]: v0 })
+      const [oldGuild, newGuild] = emitted(client, Events.GuildUpdate, () => client.actions.GuildUpdate.handle({ id: '100', features: ['AUTO_MODERATION'], [field]: v0 }))
+      fakeAudit(guild, () => [{ at: T0 + 1000, user_id: '402', action_type: AuditLogEvent.GuildUpdate, target_id: '100', changes: [{ key, old_value: v0, new_value: v1 }] }], [T0 + 10, T0 + 3010])
+      const send = recorder()
+      await load('guildUpdate').createHandler(deps(send, { now: () => T0 }))(oldGuild, newGuild)
+      assert.equal(send.sent.length, 0)
+    }
+  })
+}

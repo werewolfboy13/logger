@@ -1,6 +1,6 @@
 const { Events, AuditLogEvent } = require('discord.js')
 const escape = require('markdown-escape')
-const { findAuditEntry, changesFit } = require('../utils/auditLog')
+const { findAuditEntry, changesFit, fitsSetting } = require('../utils/auditLog')
 const { getAuthorField } = require('../utils/embeds')
 const { truncate } = require('../utils/messageText')
 
@@ -27,23 +27,29 @@ const nowWas = (now, was, unit = '') => `► Now: **${now}**${unit}\n► Was: **
 const text = v => v ? truncate(escape(v, ['angle brackets']), 400) : 'None'
 const link = url => url ? `[This](${url})` : 'None'
 
+// A setting compared as it is, not as shown: a channel by its id (two channels may share a name), text
+// in full (it is shown cut).
+const asIs = v => v || null
 // The settings compared, in upstream's order: [property, audit-log change keys, (now, was, guild) =>
-// field]. The field names and texts are upstream's. Upstream also showed the voice region, which
-// servers no longer have. Settings upstream did not show (banner, owner, vanity URL, system channel
-// flags, safety alerts channel, boost progress bar) are not compared either. Discord's audit log has no
-// key for features, so a change only of the features matches any server-update entry that does not
-// change a setting that did not change (compared or HELD). With another setting changed too, the entry
+// field, (value) => what is compared (by default, the field as shown), optional keys]. The field names
+// and texts are upstream's. Upstream also showed the voice region, which servers no longer have.
+// Settings upstream did not show (banner, owner, vanity URL, system channel flags, safety alerts
+// channel, boost progress bar) are not compared either. Discord's audit log has no key for features in
+// discord-api-types, so a change only of the features matches any server-update entry that does not
+// change a setting that did not change (compared or HELD); an entry that has a `features` change (an
+// optional key) must have the features as they are now. With another setting changed too, the entry
 // must have that setting's key, as for any other change.
 const PROPS = [
-  ['systemChannelId', ['system_channel_id'], (a, b, g) => ({ name: 'Welcome Message Channel', value: nowWas(channel(g, a), channel(g, b)) })],
+  ['systemChannelId', ['system_channel_id'], (a, b, g) => ({ name: 'Welcome Message Channel', value: nowWas(channel(g, a), channel(g, b)) }), asIs],
   ['afkTimeout', ['afk_timeout'], (a, b) => ({ name: 'AFK Timeout', value: nowWas(a ? a / 60 : 'None', b ? b / 60 : 'None', ' minutes') })],
   ['defaultMessageNotifications', ['default_message_notifications'], (a, b) => ({ name: 'Message Notifications', value: nowWas(notifications(a), notifications(b)) })],
-  ['afkChannelId', ['afk_channel_id'], (a, b, g) => ({ name: 'AFK Channel', value: nowWas(channel(g, a), channel(g, b)) })],
-  ['name', ['name'], (a, b) => ({ name: 'Name', value: nowWas(text(a), text(b)) })],
+  ['afkChannelId', ['afk_channel_id'], (a, b, g) => ({ name: 'AFK Channel', value: nowWas(channel(g, a), channel(g, b)) }), asIs],
+  ['name', ['name'], (a, b) => ({ name: 'Name', value: nowWas(text(a), text(b)) }), asIs],
   // Upstream showed the old icon as "Not Available"; discord.js keeps the old hash, so both are links.
   ['icon', ['icon_hash', 'icon'], (a, b, g) => ({ name: 'Icon', value: nowWas(link(cdn('icons', g, a)), link(cdn('icons', g, b))) })],
-  // Upstream showed "Not Available" for both; here the lists.
-  ['features', [], (a, b) => ({ name: 'Features ⚠ WARNING: This isn\'t changed very often!', value: nowWas(list(a), list(b)) })],
+  // Upstream showed "Not Available" for both; here the lists, or what was added and removed when the
+  // lists are too long to show the change. Compared in full.
+  ['features', [], (a, b) => ({ name: 'Features ⚠ WARNING: This isn\'t changed very often!', value: features(a, b) }), v => [...(v ?? [])].sort().join(), ['features']],
   ['splash', ['splash_hash', 'splash'], (a, b, g) => ({ name: 'Splash Image ⚠ WARNING: This isn\'t changed very often', value: nowWas(link(cdn('splashes', g, a)), link(cdn('splashes', g, b))) })],
   ['verificationLevel', ['verification_level'], a => ({ name: 'Verification Level', value: verificationLevels[a] ?? String(a) })],
   ['mfaLevel', ['mfa_level'], (a, b) => ({ name: 'MFA Level', value: nowWas(a === 1 ? 'Enabled' : 'Disabled', b === 1 ? 'Enabled' : 'Disabled') })],
@@ -51,29 +57,36 @@ const PROPS = [
   // Only when Discord sends widget_enabled with the update; discord.js keeps null otherwise, so a
   // change from null (not known) is not shown (see createHandler).
   ['widgetEnabled', ['widget_enabled'], (a, b) => ({ name: 'Widget Enabled', value: nowWas(a ? 'Enabled' : 'Disabled', b ? 'Enabled' : 'Disabled') })],
-  ['rulesChannelId', ['rules_channel_id'], (a, b, g) => ({ name: 'Rules Channel Location', value: nowWas(channel(g, a), channel(g, b)) })],
-  ['publicUpdatesChannelId', ['public_updates_channel_id'], (a, b, g) => ({ name: 'Public Updates Channel Location', value: nowWas(channel(g, a), channel(g, b)) })],
+  ['rulesChannelId', ['rules_channel_id'], (a, b, g) => ({ name: 'Rules Channel Location', value: nowWas(channel(g, a), channel(g, b)) }), asIs],
+  ['publicUpdatesChannelId', ['public_updates_channel_id'], (a, b, g) => ({ name: 'Public Updates Channel Location', value: nowWas(channel(g, a), channel(g, b)) }), asIs],
   ['preferredLocale', ['preferred_locale'], (a, b) => ({ name: 'Server Locale', value: nowWas(a, b) })],
-  ['description', ['description'], (a, b) => ({ name: 'Server Description', value: nowWas(text(a), text(b)) })]
+  ['description', ['description'], (a, b) => ({ name: 'Server Description', value: nowWas(text(a), text(b)) }), asIs]
 ]
 // A setting's value when Discord sends a change of it with no new value (reset to its default).
 const MISSING = { verificationLevel: 0, explicitContentFilter: 0, defaultMessageNotifications: 0 }
-// Settings not compared but held against a features-only change when the event shows them unchanged
-// (an entry changing one is not for this event): [property, audit-log change keys, (guild) => value].
-// The widget channel, like the widget setting, is left out while it is not known (null): discord.js
-// keeps null when Discord sends none.
+// Settings not compared or shown, with an audit-log key: [property, audit-log change key, (guild) =>
+// value, its value when Discord sends none]. When the event shows one unchanged, it is held against a
+// features-only change (an entry changing it is not for this event); when it changed, an entry with
+// its key must have it as it is now (and was, where the entry has the old value).
 const HELD = [
-  ['banner', ['banner_hash'], g => g.banner],
-  ['vanityURLCode', ['vanity_url_code'], g => g.vanityURLCode],
+  ['banner', 'banner_hash', g => g.banner],
+  ['vanityURLCode', 'vanity_url_code', g => g.vanityURLCode],
   // discord.js makes a new bit field on each update that carries it, so its number is compared
-  ['systemChannelFlags', ['system_channel_flags'], g => g.systemChannelFlags?.bitfield],
-  ['premiumProgressBarEnabled', ['premium_progress_bar_enabled'], g => g.premiumProgressBarEnabled],
-  ['safetyAlertsChannelId', ['safety_alerts_channel_id'], g => g.safetyAlertsChannelId],
-  ['discoverySplash', ['discovery_splash_hash'], g => g.discoverySplash],
-  ['ownerId', ['owner_id'], g => g.ownerId],
-  ['widgetChannelId', ['widget_channel_id'], g => g.widgetChannelId]
+  ['systemChannelFlags', 'system_channel_flags', g => g.systemChannelFlags?.bitfield, 0],
+  ['premiumProgressBarEnabled', 'premium_progress_bar_enabled', g => g.premiumProgressBarEnabled, false],
+  ['safetyAlertsChannelId', 'safety_alerts_channel_id', g => g.safetyAlertsChannelId],
+  ['discoverySplash', 'discovery_splash_hash', g => g.discoverySplash],
+  ['ownerId', 'owner_id', g => g.ownerId],
+  ['widgetChannelId', 'widget_channel_id', g => g.widgetChannelId]
 ]
-const UNKNOWN_WHEN_NULL = ['widgetEnabled', 'widgetChannelId']
+// Features only Discord sets (boost perks, and Discord's own programmes): a change of only these has no
+// entry, so the bot does not look a second time for one. Any other feature may be a moderator's (such
+// as COMMUNITY, DISCOVERABLE, INVITES_DISABLED or RAID_ALERTS_DISABLED), or one this list does not know
+// (a feature Discord rolls out to every server), and keeps the second look.
+const DISCORD_ONLY = new Set([
+  'ANIMATED_BANNER', 'ANIMATED_ICON', 'BANNER', 'INVITE_SPLASH', 'MORE_SOUNDBOARD', 'MORE_STICKERS', 'PARTNERED',
+  'PRIVATE_THREADS', 'ROLE_ICONS', 'SEVEN_DAY_THREAD_ARCHIVE', 'THREE_DAY_THREAD_ARCHIVE', 'VANITY_URL', 'VERIFIED', 'VIP_REGIONS'
+])
 
 // The server's settings changed, with who changed them from the audit log. The old and new server are
 // compared (upstream read the changes from the audit-log entry).
@@ -90,42 +103,54 @@ function createHandler ({ send, findEntry = findAuditEntry, wait = ms => new Pro
     const state = stateOf(newGuild)
     const was = stateOf(oldGuild)
     const since = now()
-    // A setting counts as changed when it shows differently (null and false both show "Disabled"). The
-    // widget setting was not known when it was null (Discord sent no widget_enabled before), so a
-    // change from null is not one: the first update after a start would show a widget left on as
-    // just enabled.
-    const changed = PROPS.filter(([prop, , field]) =>
-      !(prop === 'widgetEnabled' && was[prop] === null) &&
-      field(state[prop], was[prop], newGuild).value !== field(was[prop], was[prop], newGuild).value)
+    // A setting counts as changed when what is compared differs: as shown (null and false both show
+    // "Disabled"), or as it is (see asIs). The widget setting was not known when it was null (Discord
+    // sent no widget_enabled before), so a change from null is not one: the first update after a start
+    // would show a widget left on as just enabled.
+    const same = prop => compare(prop, newGuild)
+    const changed = PROPS.filter(([prop]) => !(prop === 'widgetEnabled' && was[prop] === null) && same(prop)(state[prop]) !== same(prop)(was[prop]))
     if (!changed.length) return
     const fields = changed.map(([prop, , field]) => field(state[prop], was[prop], newGuild))
 
-    // The entry for this change: it changes a setting that changed here, to the value it has now (see
-    // changesFit). So two people who change settings moments apart, the same one or not, are each
-    // credited with their own change; one Discord sent without a new value (a cleared icon or
-    // description, a level reset to 0) is read as clearing it.
+    // The entry for this change: it changes a setting that changed here, from the value it had to the
+    // value it has now (see changesFit). So two people who change settings moments apart, the same one
+    // or not, are each credited with their own change; one Discord sent without a new value (a cleared
+    // icon or description, a level reset to 0) is read as clearing it.
     const fits = new Map()
-    for (const [prop, ks, field] of changed) {
-      const read = v => prop in MISSING ? v ?? MISSING[prop] : v
-      for (const k of ks) fits.set(k, v => field(read(v), was[prop], newGuild).value === field(state[prop], was[prop], newGuild).value)
+    const optional = new Set()
+    for (const [prop, ks, , , opt = []] of changed) {
+      const test = fitsSetting({ now: same(prop)(state[prop]), was: same(prop)(was[prop]), read: v => same(prop)(v ?? MISSING[prop]) })
+      for (const k of [...ks, ...opt]) fits.set(k, test)
+      for (const k of opt) optional.add(k)
+    }
+    // The widget channel is known once Discord has sent the widget settings (widget_enabled comes with
+    // widget_channel_id, which is null for no channel), or when it is set.
+    const known = prop => !(prop === 'widgetEnabled' && (was[prop] === null || state[prop] === null)) &&
+      !(prop === 'widgetChannelId' && was.widgetEnabled === null && (was[prop] === null || state[prop] === null))
+    for (const [prop, k, , none = null] of HELD) {
+      if (state[prop] === was[prop] || !known(prop)) continue
+      fits.set(k, fitsSetting({ now: state[prop] ?? none, was: was[prop] ?? none, read: v => v ?? none }))
+      optional.add(k)
     }
     const anyEntry = changed.every(([, k]) => !k.length)
     // With only a features change (no key), the settings that did not change: an entry changing one of
-    // them is not for this event. The widget settings are left out while they are not known (null).
+    // them is not for this event. The widget settings are left out while they are not known.
     const unchanged = new Map()
-    for (const [prop, ks] of [...PROPS, ...HELD]) {
-      if (state[prop] !== was[prop] || (UNKNOWN_WHEN_NULL.includes(prop) && (was[prop] === null || state[prop] === null))) continue
-      for (const k of ks) unchanged.set(k)
+    for (const [prop, ks, , , opt = []] of PROPS) {
+      if (same(prop)(state[prop]) === same(prop)(was[prop]) && known(prop)) for (const k of [...ks, ...opt]) unchanged.set(k)
     }
+    for (const [prop, k] of HELD) if (state[prop] === was[prop] && known(prop)) unchanged.set(k)
     const look = () => findEntry(newGuild, {
       type: AuditLogEvent.GuildUpdate,
       targetId: newGuild.id,
       maxAgeMs: MAX_AGE_MS,
       since,
-      matches: e => changesFit(e, fits, anyEntry, unchanged)
+      matches: e => changesFit(e, fits, { optional, anyKey: anyEntry, unchanged })
     }, logger)
     let entry = await look()
-    if (!entry) {
+    const discordOnly = changed.length === 1 && changed[0][0] === 'features' &&
+      [...new Set([...state.features, ...was.features])].filter(f => !(state.features.includes(f) && was.features.includes(f))).every(f => DISCORD_ONLY.has(f))
+    if (!entry && !discordOnly) {
       await wait(RETRY_MS)
       entry = await look()
     }
@@ -162,8 +187,23 @@ function notifications (level) {
   return level === 0 ? 'All Messages' : 'Mentions'
 }
 
+// (value) => what is compared for a setting (see PROPS).
+function compare (prop, guild) {
+  const [, , field, value] = PROPS.find(([p]) => p === prop)
+  return value ?? (v => field(v, v, guild).value)
+}
+
 function list (features) {
   return features.length ? truncate(features.join(', '), 450) : 'None'
+}
+
+// The features now and before, as lists; when both are too long to show the change, what was added and
+// removed.
+function features (now, was) {
+  if (list(now) !== list(was)) return nowWas(list(now), list(was))
+  const added = now.filter(f => !was.includes(f))
+  const removed = was.filter(f => !now.includes(f))
+  return `► Added: **${list(added)}**\n► Removed: **${list(removed)}**`
 }
 
 function cdn (kind, guild, hash) {
