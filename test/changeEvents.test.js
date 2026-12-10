@@ -275,10 +275,14 @@ test('a channel update shows changed settings with upstream texts, and matches o
     ID: '```ini\nUser = mod\nChannel = 600```'
   })
   const opts = find.calls[0]
-  assert.equal(opts.type, undefined)
+  assert.equal(find.calls.length, 1, 'one type of change, one fetch')
+  assert.equal(opts.type, AuditLogEvent.ChannelUpdate)
   assert.equal(opts.targetId, '600')
   assert.equal(opts.since, 9000)
   assert.equal(opts.matches({ action: AuditLogEvent.ChannelUpdate, changes: [{ key: 'bitrate' }] }), true)
+  assert.equal(opts.matches({ action: AuditLogEvent.ChannelUpdate, changes: [{ key: 'bitrate', old: 64000, new: 96000 }] }), true)
+  assert.equal(opts.matches({ action: AuditLogEvent.ChannelUpdate, changes: [{ key: 'bitrate', old: 96000, new: 128000 }] }), false, 'a later change of the same setting')
+  assert.equal(opts.matches({ action: AuditLogEvent.ChannelUpdate, changes: [{ key: 'name', new: 'chat' }, { key: 'bitrate', new: 128000 }] }), false)
   assert.equal(opts.matches({ action: AuditLogEvent.ChannelUpdate, changes: [{ key: 'topic' }] }), false)
   assert.equal(opts.matches({ action: AuditLogEvent.ChannelOverwriteUpdate, extra: { id: 'r1' } }), false)
 })
@@ -472,6 +476,7 @@ test('a server update Discord made itself (boost tier), or that shows the same (
   const find = entries()
   await load('guildUpdate').createHandler({ send, findEntry: find, wait: noWait })(serverWith(), serverWith({ premiumTier: 2, features: [] }))
   await load('guildUpdate').createHandler({ send, findEntry: find, wait: noWait })(serverWith({ widgetEnabled: null }), serverWith({ widgetEnabled: false }))
+  await load('guildUpdate').createHandler({ send, findEntry: find, wait: noWait })(serverWith({ description: null, afkTimeout: 0 }), serverWith({ description: '', afkTimeout: null }))
   assert.equal(find.calls.length, 0)
   assert.equal(send.sent.length, 0)
 })
@@ -493,4 +498,197 @@ test('a server update shows the server as it was at the event, though discord.js
   const find = async () => { after.name = 'C'; return { executor: user('mod'), changes: [{ key: 'name' }] } }
   await load('guildUpdate').createHandler({ send, findEntry: find, wait: noWait })(serverWith({ name: 'A' }), after)
   assert.equal(fieldsOf(send.sent[0]).Name, '► Now: **B**\n► Was: **A**')
+})
+
+// review round 1
+
+test('a role, channel or server name with < and > shows them as typed, as upstream', async () => {
+  const guild = guildWith()
+  const send = recorder()
+  await load('guildRoleUpdate').createHandler({ send, findEntry: entries(), wait: noWait })(role('r1', 'fans', { guild }), role('r1', '<3 *fans*', { guild }))
+  assert.equal(send.sent[0].embeds[0].description, 'A role was updated (<3 \\*fans\\*)')
+  assert.equal(fieldsOf(send.sent[0]).Name, 'Now: <3 \\*fans\\*\nWas: fans')
+
+  const chan = recorder()
+  const stage = { type: ChannelType.GuildStageVoice, topic: null }
+  await load('channelUpdate').createHandler({ client: clientWith(), send: chan, findEntry: entries({ executor: user('mod') }), wait: noWait })(
+    channelOf(guild, { name: 'a', ...stage }), channelOf(guild, { name: '<b>', ...stage }))
+  assert.equal(fieldsOf(chan.sent[0]).Name, 'Now: <b>\nWas: a')
+  assert.equal(chan.sent[0].embeds[0].description, 'Stage Channel **<b>** was closed')
+  await load('channelUpdate').createHandler({ client: clientWith(), send: chan, findEntry: entries(), wait: noWait })(channelOf(guild, { name: 'a' }), channelOf(guild, { name: '<b>' }))
+  assert.equal(chan.sent[1].embeds[0].description, 'Text channel <#600> was updated (<b>)')
+
+  const server = recorder()
+  const before = serverWith({ name: 'G' })
+  before.channels.cache.set('c3', { id: 'c3', name: '<rules>' })
+  const after = serverWith({ name: '<G>', rulesChannelId: 'c3' })
+  after.channels = before.channels
+  await load('guildUpdate').createHandler({ send: server, findEntry: entries({ executor: user('mod') }), wait: noWait })(before, after)
+  assert.equal(fieldsOf(server.sent[0]).Name, '► Now: **<G>**\n► Was: **G**')
+  assert.equal(fieldsOf(server.sent[0])['Rules Channel Location'], '► Now: **<rules>**\n► Was: **None**')
+})
+
+test('a created role is logged with the name it had at the event, though renamed during the lookup', async () => {
+  const guild = guildWith()
+  const created = role('r1', 'new role', { guild })
+  let looks = 0
+  const find = async () => {
+    if (++looks === 1) { Object.assign(created, { name: 'Moderators', managed: true, tags: { botId: 'b1' } }); return null }
+    return { executor: null, executorId: 'u1' }
+  }
+  const send = recorder()
+  await load('guildRoleCreate').createHandler({ send, findEntry: find, wait: noWait })(created)
+  assert.deepEqual(fieldsOf(send.sent[0]), { Name: 'new role', Type: 'User', ID: '```ini\nRole = r1\nPerpetrator = u1```' })
+})
+
+test('a created channel is logged as it was at the event, though discord.js changed it during the lookup', async () => {
+  const guild = guildWith({ roles: [role('r1', 'Mods')] })
+  const channel = channelOf(guild, { name: 'new-channel', overwrites: [overwrite('r1', OverwriteType.Role, P.ViewChannel)] })
+  let looks = 0
+  const find = async () => {
+    if (++looks === 1) {
+      Object.assign(channel, { name: 'renamed', type: ChannelType.GuildVoice })
+      channel.permissionOverwrites.cache.set('r1', overwrite('r1', OverwriteType.Role, P.ViewChannel | P.SendMessages))
+      return null
+    }
+    return { executor: null, executorId: 'u1' }
+  }
+  const send = recorder()
+  await load('channelCreate').createHandler({ client: clientWith(), send, findEntry: find, wait: noWait })(channel)
+  assert.equal(send.sent[0].embeds[0].description, 'Text channel created <#600>')
+  assert.equal(fieldsOf(send.sent[0]).Name, 'new-channel')
+  assert.equal(fieldsOf(send.sent[0]).Mods, 'Type: role\nPermissions: View Channels')
+})
+
+test('a role emoji change, which has no audit-log key, matches any entry for the role that does not contradict it', async () => {
+  const guild = guildWith()
+  const find = entries({ executor: user('mod') })
+  await load('guildRoleUpdate').createHandler({ send: recorder(), findEntry: find, wait: noWait })(
+    role('r1', 'A', { guild, unicodeEmoji: '🔥' }), role('r1', 'A', { guild, unicodeEmoji: '🌊' }))
+  const { matches } = find.calls[0]
+  assert.equal(matches({ changes: [{ key: 'hoist', old: false, new: true }] }), true)
+  assert.equal(matches({ changes: [] }), true)
+
+  const both = entries({ executor: user('mod') })
+  await load('guildRoleUpdate').createHandler({ send: recorder(), findEntry: both, wait: noWait })(
+    role('r1', 'A', { guild, unicodeEmoji: '🔥' }), role('r1', 'B', { guild, unicodeEmoji: '🌊' }))
+  assert.equal(both.calls[0].matches({ changes: [{ key: 'name', old: 'A', new: 'B' }] }), true)
+  assert.equal(both.calls[0].matches({ changes: [{ key: 'name', old: 'B', new: 'C' }] }), false, 'a later rename by someone else')
+})
+
+test('a role, server or topic update matches an entry by its new value, or by key when Discord sent none', async () => {
+  const guild = guildWith()
+  const topic = entries()
+  await load('channelUpdate').createHandler({ client: clientWith(), send: recorder(), findEntry: topic, wait: noWait })(channelOf(guild, { topic: 'a' }), channelOf(guild, { topic: 'b' }))
+  const topicEntry = (changes) => ({ action: AuditLogEvent.ChannelUpdate, changes })
+  assert.equal(topic.calls[0].matches(topicEntry([{ key: 'topic', old: 'a', new: 'b' }])), true)
+  assert.equal(topic.calls[0].matches(topicEntry([{ key: 'topic', old: 'b', new: 'c' }])), false, 'a later topic change')
+  assert.equal(topic.calls[0].matches(topicEntry([{ key: 'topic', old: 'a' }])), true)
+
+  const find = entries({ executor: user('mod') })
+  await load('guildRoleUpdate').createHandler({ send: recorder(), findEntry: find, wait: noWait })(
+    role('r1', 'A', { guild, icon: 'abc', permissions: bits(P.SendMessages) }), role('r1', 'A', { guild, icon: null, permissions: bits(P.SendMessages | P.KickMembers) }))
+  const { matches } = find.calls[0]
+  assert.equal(matches({ changes: [{ key: 'icon_hash', old: 'abc' }] }), true, 'a cleared icon has no new value')
+  assert.equal(matches({ changes: [{ key: 'icon_hash', old: 'abc', new: 'def' }] }), false)
+  assert.equal(matches({ changes: [{ key: 'permissions', old: String(P.SendMessages), new: String(P.SendMessages | P.KickMembers) }] }), true)
+  assert.equal(matches({ changes: [{ key: 'permissions', old: '0', new: String(P.SendMessages) }] }), false)
+
+  const server = entries({ executor: user('mod') })
+  await load('guildUpdate').createHandler({ send: recorder(), findEntry: server, wait: noWait })(serverWith({ description: 'old', afkTimeout: 300 }), serverWith({ description: null, afkTimeout: 900 }))
+  const fits = server.calls[0].matches
+  assert.equal(fits({ changes: [{ key: 'description', old: 'old' }] }), true, 'an emptied description has no new value')
+  assert.equal(fits({ changes: [{ key: 'afk_timeout', old: 300, new: 900 }] }), true)
+  assert.equal(fits({ changes: [{ key: 'afk_timeout', old: 900, new: 1800 }] }), false)
+})
+
+test('a server update with features changed still rejects an entry that contradicts another change', async () => {
+  const find = entries({ executor: user('mod') })
+  await load('guildUpdate').createHandler({ send: recorder(), findEntry: find, wait: noWait })(serverWith({ name: 'G' }), serverWith({ name: 'H', features: ['COMMUNITY'] }))
+  const { matches } = find.calls[0]
+  assert.equal(matches({ changes: [{ key: 'name', old: 'G', new: 'H' }] }), true)
+  assert.equal(matches({ changes: [{ key: 'verification_level', old: 1, new: 2 }] }), true, 'features has no key, so any entry')
+  assert.equal(matches({ changes: [{ key: 'name', old: 'H', new: 'I' }] }), false)
+})
+
+test('a changed or created overwrite matches only an entry with its allow and deny as they are now', async () => {
+  const guild = guildWith({ roles: [role('r1', 'Mods')] })
+  const before = channelOf(guild, { overwrites: [overwrite('r1', OverwriteType.Role, P.ViewChannel)] })
+  const after = channelOf(guild, { overwrites: [overwrite('r1', OverwriteType.Role, P.ViewChannel, P.SendMessages), overwrite('u9', OverwriteType.Member, P.ViewChannel)] })
+  const find = entries({ executor: user('mod') })
+  await load('channelUpdate').createHandler({ client: clientWith(), send: recorder(), findEntry: find, wait: noWait })(before, after)
+  assert.deepEqual(find.calls.map(c => c.type), [AuditLogEvent.ChannelOverwriteCreate, AuditLogEvent.ChannelOverwriteUpdate])
+  const { matches } = find.calls[0]
+  const update = changes => ({ action: AuditLogEvent.ChannelOverwriteUpdate, extra: { id: 'r1' }, changes })
+  assert.equal(matches(update([{ key: 'deny', old: '0', new: String(P.SendMessages) }])), true)
+  assert.equal(matches(update([{ key: 'deny', old: String(P.SendMessages), new: '0' }])), false, 'a later change back')
+  assert.equal(matches(update([{ key: 'allow', old: String(P.ViewChannel), new: '0' }])), false)
+  assert.equal(matches(update([])), true)
+  const create = changes => ({ action: AuditLogEvent.ChannelOverwriteCreate, extra: { id: 'u9' }, changes })
+  assert.equal(matches(create([{ key: 'allow', new: String(P.ViewChannel) }, { key: 'deny', new: '0' }])), true)
+  assert.equal(matches(create([{ key: 'allow', new: String(P.SendMessages) }, { key: 'deny', new: '0' }])), false)
+})
+
+test('a channel update looks up each type of change seen, and takes the newest fitting entry', async () => {
+  const guild = guildWith({ roles: [role('r1', 'Mods')] })
+  const before = channelOf(guild, { name: 'a', overwrites: [overwrite('r1', OverwriteType.Role, P.ViewChannel)] })
+  const after = channelOf(guild, { name: 'b', overwrites: [overwrite('u9', OverwriteType.Member, P.ViewChannel)] })
+  const find = entries({ executor: user('old'), createdTimestamp: 1000 }, null, { executor: user('new'), createdTimestamp: 2000 })
+  const send = recorder()
+  await load('channelUpdate').createHandler({ client: clientWith(), send, findEntry: find, wait: noWait })(before, after)
+  assert.deepEqual(find.calls.map(c => c.type), [AuditLogEvent.ChannelUpdate, AuditLogEvent.ChannelOverwriteCreate, AuditLogEvent.ChannelOverwriteDelete])
+  assert.ok(find.calls.every(c => c.limit === 50 && c.targetId === '600'))
+  assert.match(fieldsOf(send.sent[0]).ID, /User = new/)
+})
+
+test('a removed overwrite for a role already deleted is not logged, and fetches nothing', async () => {
+  const guild = guildWith({ roles: [role('r1', 'Mods')] })
+  guild.roles.cache.delete('r1')
+  const send = recorder()
+  const find = entries()
+  await load('channelUpdate').createHandler({ client: clientWith(), send, findEntry: find, wait: noWait })(
+    channelOf(guild, { overwrites: [overwrite('r1', OverwriteType.Role, P.ViewChannel)] }), channelOf(guild))
+  assert.equal(find.calls.length, 0)
+  assert.equal(send.sent.length, 0)
+})
+
+test('a removed overwrite for a role deleted during the lookup is not logged; the rest of the update is', async () => {
+  const guild = guildWith({ roles: [role('r1', 'Mods', { color: 0xff0000 }), role('r2', 'Helpers', { color: 0x00ff00 })] })
+  const gone = async () => { guild.roles.cache.delete('r1'); return null }
+
+  const quiet = recorder()
+  const find = async (g, opts) => { find.calls.push(opts); return gone() }
+  find.calls = []
+  await load('channelUpdate').createHandler({ client: clientWith(), send: quiet, findEntry: find, wait: noWait })(
+    channelOf(guild, { overwrites: [overwrite('r1', OverwriteType.Role, P.ViewChannel)] }), channelOf(guild))
+  assert.deepEqual(find.calls.map(c => c.type), [AuditLogEvent.ChannelOverwriteDelete, AuditLogEvent.ChannelOverwriteDelete], 'looked up at the event, and again')
+  assert.equal(quiet.sent.length, 0)
+
+  guild.roles.cache.set('r1', role('r1', 'Mods', { color: 0xff0000, guild }))
+  const send = recorder()
+  await load('channelUpdate').createHandler({ client: clientWith(), send, findEntry: gone, wait: noWait })(
+    channelOf(guild, { name: 'a', overwrites: [overwrite('r2', OverwriteType.Role, P.ViewChannel), overwrite('r1', OverwriteType.Role, P.ViewChannel)] }),
+    channelOf(guild, { name: 'b' }))
+  assert.deepEqual(names(send.sent[0]), ['Creation date', 'Name', 'Overwrite Removed', 'ID'])
+  assert.equal(fieldsOf(send.sent[0])['Overwrite Removed'], 'For: role Helpers')
+  assert.equal(send.sent[0].embeds[0].color, 0x00ff00, 'not the deleted role\'s colour')
+})
+
+test('a removed overwrite for a role that still exists, or for a member, is still logged', async () => {
+  const guild = guildWith({ roles: [role('r1', 'Mods')] })
+  const send = recorder()
+  await load('channelUpdate').createHandler({ client: clientWith(), send, findEntry: entries(), wait: noWait })(
+    channelOf(guild, { overwrites: [overwrite('r1', OverwriteType.Role, P.ViewChannel), overwrite('u9', OverwriteType.Member, P.ViewChannel)] }), channelOf(guild))
+  assert.deepEqual(send.sent[0].embeds[0].fields.filter(f => f.name === 'Overwrite Removed').map(f => f.value), ['For: role Mods', 'For: member <@u9>'])
+})
+
+test('a server update from an unknown widget setting (null) to on is not shown', async () => {
+  const send = recorder()
+  const find = entries({ executor: user('mod') })
+  await load('guildUpdate').createHandler({ send, findEntry: find, wait: noWait })(serverWith({ widgetEnabled: null }), serverWith({ widgetEnabled: true, name: 'H' }))
+  assert.deepEqual(Object.keys(fieldsOf(send.sent[0])), ['Name'])
+  await load('guildUpdate').createHandler({ send, findEntry: find, wait: noWait })(serverWith({ widgetEnabled: null }), serverWith({ widgetEnabled: true }))
+  assert.equal(send.sent.length, 1)
+  await load('guildUpdate').createHandler({ send, findEntry: entries({ executor: user('mod') }), wait: noWait })(serverWith({ widgetEnabled: false }), serverWith({ widgetEnabled: true }))
+  assert.equal(fieldsOf(send.sent[1])['Widget Enabled'], '► Now: **Enabled**\n► Was: **Disabled**')
 })

@@ -30,6 +30,10 @@ function createHandler ({ client, send, findEntry = findAuditEntry, wait = ms =>
     const { guild } = channel
     if (!guild) return
     const since = now()
+    // discord.js changes the cached channel in place on a later update (a rename during the lookup),
+    // so what is shown is read now, before any wait.
+    const { name, type } = channel
+    const overwriteFields = roleOverwriteFields(channel)
     const look = () => findEntry(guild, { type: AuditLogEvent.ChannelCreate, targetId: channel.id, maxAgeMs: MAX_AGE_MS, since }, logger)
     let entry = await look()
     if (!entry) {
@@ -42,14 +46,14 @@ function createHandler ({ client, send, findEntry = findAuditEntry, wait = ms =>
 
     const embed = {
       author: user ? getAuthorField(guild.members.cache.get(user.id) ?? user) : UNKNOWN_AUTHOR,
-      description: `${CHANNEL_TYPE_MAP[channel.type] ?? 'Unsupported channel type'} created <#${channel.id}>`,
+      description: `${CHANNEL_TYPE_MAP[type] ?? 'Unsupported channel type'} created <#${channel.id}>`,
       fields: [
-        { name: 'Name', value: truncate(channel.name, 1000) },
+        { name: 'Name', value: truncate(name, 1000) },
         idField({ User: user?.id ?? entry.executorId ?? 'Unknown', Channel: channel.id })
       ],
       color: 3553599
     }
-    embed.fields.push(...fitFields(roleOverwriteFields(channel), { used: embedSize(embed) + 100, slots: 23 }))
+    embed.fields.push(...fitFields(overwriteFields, { used: embedSize(embed) + 100, slots: 23 }))
     await send({ guildID: guild.id, eventName: 'channelCreate', embeds: [embed] })
   }
 }

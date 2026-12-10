@@ -41,4 +41,16 @@ function changeOf (entry, key) {
   return entry?.changes?.find(c => c.key === key)
 }
 
-module.exports = { findAuditEntry, changeOf, AuditLogEvent }
+// Whether an entry's changes fit a change the bot saw. fits maps each audit-log key that changed to a
+// test of a new value ((value) => boolean, against the setting as copied at the event). The entry fits
+// when it has one of those keys (or anyKey: a change with no audit-log key, which any entry may be),
+// and no change it has for one of those keys sets a different value. So of two people who changed the
+// same setting moments apart, each is credited only with their own value. discord.js leaves `new` out
+// when Discord sends no new value (a cleared topic or icon); such a change counts by its key alone.
+function changesFit (entry, fits, anyKey = false) {
+  const shared = (entry.changes ?? []).filter(c => fits.has(c.key))
+  if (!anyKey && !shared.length) return false
+  return shared.every(c => !('new' in c) || fits.get(c.key)(c.new))
+}
+
+module.exports = { findAuditEntry, changeOf, changesFit, AuditLogEvent }

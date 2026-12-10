@@ -1,6 +1,6 @@
 const { Events, AuditLogEvent } = require('discord.js')
 const markdownEscape = require('markdown-escape')
-const { findAuditEntry } = require('../utils/auditLog')
+const { findAuditEntry, changesFit } = require('../utils/auditLog')
 const { getAuthorField, idField } = require('../utils/embeds')
 const { colorOf, intToHex } = require('../utils/changeLogs')
 const { permissionNames } = require('../utils/permissions')
@@ -14,10 +14,11 @@ const RETRY_MS = 3000
 
 // What is compared, in the order the fields are shown: [property, field name, audit-log change keys,
 // how a value is shown]. Changes with no audit-log key (managed, and the emoji, which Discord's audit
-// log has no key for) match any entry for the role. Like upstream, the role's flags are not compared,
+// log has no key for) match any entry for the role that does not set another changed setting to a
+// different value. Like upstream, the role's flags are not compared,
 // nor the second and third colours of a gradient role (only the main colour).
 const PROPS = [
-  ['name', 'Name', ['name'], v => markdownEscape(v)],
+  ['name', 'Name', ['name'], v => markdownEscape(v ?? '', ['angle brackets'])],
   ['color', 'Color', ['color'], intToHex],
   ['hoist', 'Hoist', ['hoist'], String],
   ['mentionable', 'Mentionable', ['mentionable'], String],
@@ -52,16 +53,20 @@ function createHandler ({ send, findEntry = findAuditEntry, wait = ms => new Pro
     }
     if (!fields.length) return
 
-    // The entry for this change: one of its keys is one that changed here. A burst of edits to the
-    // same role (dragging the colour picker) is not all credited to one entry's keys by mistake.
-    const keys = new Set([...changed.flatMap(([, , k]) => k), ...(state.permissions !== was.permissions ? ['permissions'] : [])])
+    // The entry for this change: it changes a setting that changed here, to the value it has now (see
+    // changesFit). So in a burst of edits to the same role (dragging the colour picker, or two people
+    // renaming it moments apart) each log is credited to the entry with its own value, where the entry
+    // has one; one Discord sent without a new value (a cleared icon) counts by its key alone.
+    const fits = new Map()
+    for (const [prop, , ks, show] of changed) for (const k of ks) fits.set(k, v => show(v) === show(state[prop]))
+    if (state.permissions !== was.permissions) fits.set('permissions', v => String(v) === String(state.permissions))
     const anyEntry = changed.some(([, , k]) => !k.length)
     const look = () => findEntry(guild, {
       type: AuditLogEvent.RoleUpdate,
       targetId: role.id,
       maxAgeMs: MAX_AGE_MS,
       since,
-      matches: e => anyEntry || (e.changes ?? []).some(c => keys.has(c.key))
+      matches: e => changesFit(e, fits, anyEntry)
     }, logger)
     let entry = await look()
     if (!entry) {
@@ -75,7 +80,7 @@ function createHandler ({ send, findEntry = findAuditEntry, wait = ms => new Pro
       eventName: 'guildRoleUpdate',
       embeds: [{
         ...(perpetrator ? { author: getAuthorField(perpetrator) } : {}),
-        description: `A role was updated (${truncate(markdownEscape(state.name), 200)})`,
+        description: `A role was updated (${truncate(markdownEscape(state.name ?? '', ['angle brackets']), 200)})`,
         fields,
         color: state.color || 3553599
       }]

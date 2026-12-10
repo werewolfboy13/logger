@@ -1,6 +1,6 @@
 const { Events, AuditLogEvent, ChannelType, OverwriteType, PermissionFlagsBits, VideoQualityMode } = require('discord.js')
 const escape = require('markdown-escape')
-const { findAuditEntry } = require('../utils/auditLog')
+const { findAuditEntry, changesFit } = require('../utils/auditLog')
 const { getAuthorField, idField, fitFields, embedSize } = require('../utils/embeds')
 const { colorOf, canUseExternalEmojis } = require('../utils/changeLogs')
 const { FLAG_NAMES } = require('../utils/permissions')
@@ -31,7 +31,7 @@ const RETRY_MS = 3000
 // Changes to anything else (the category, permission sync, forum tags, archive duration, flags) are not
 // logged; upstream showed them only as "<unknown>", when it logged them at all.
 const PROPS = [
-  ['name', 'Name', 'name', v => escape(v ?? '')],
+  ['name', 'Name', 'name', v => escape(v ?? '', ['angle brackets'])],
   ['type', 'Type', 'type', v => CHANNEL_TYPE_MAP[v] ?? 'Unsupported channel type'],
   ['nsfw', 'Nsfw', 'nsfw', v => v ? 'enabled' : 'disabled'],
   ['rateLimitPerUser', 'Rate Limit Per User', 'rate_limit_per_user', v => `${v ?? 0} second(s)`],
@@ -50,12 +50,16 @@ const PROPS = [
 // - Upstream logged nothing for an update that moved the channel, even when it changed more ("flawed
 //   logic", its comment says); here the position is not compared and the rest is logged.
 // - Upstream guessed one audit-log type from the overwrite counts and showed one kind of change; this
-//   compares the channel before and after, shows every change, and looks for any matching entry.
+//   compares the channel before and after, shows every change, and looks up each type of change seen.
 // - Upstream logged nothing without an audit-log entry, but it took any entry for the channel however
 //   old, so it nearly always had one. This logs without one, with upstream's
 //   "Unknown, no audit log entry".
 // - A created member overwrite is logged; upstream dropped it. Member overwrites are named by the
 //   member's name, not a mention, which Discord does not show in a field name.
+// - A change of only a long topic (both topics together over 1,000 characters) is logged, with the
+//   topics in the description; upstream dropped it.
+// - A removed overwrite for a role that was deleted is not logged: deleting a role makes Discord update
+//   every channel that had an overwrite for it, which would otherwise log one removal per channel.
 //
 // newChannel is discord.js's cached channel, which it changes in place when the next update arrives,
 // so what is compared is copied first, before any wait.
@@ -72,18 +76,22 @@ function createHandler ({ client, send, findEntry = findAuditEntry, wait = ms =>
     const embed = {
       author: UNKNOWN_AUTHOR,
       color: COLOR,
-      description: `${CHANNEL_TYPE_MAP[state.type] ?? 'unsupported channel'} <#${newChannel.id}> was updated (${truncate(escape(state.name ?? ''), 200)})`,
+      description: `${CHANNEL_TYPE_MAP[state.type] ?? 'unsupported channel'} <#${newChannel.id}> was updated (${truncate(escape(state.name ?? '', ['angle brackets']), 200)})`,
       fields: [{ name: 'Creation date', value: `<t:${Math.round(newChannel.createdTimestamp / 1000)}:F>`, inline: true }]
     }
     // A setting counts as changed when it shows differently (no region and '' both show "Automatic").
     const changedProps = PROPS.filter(([prop, , , show]) => show(state[prop]) !== show(was[prop]))
-    const shown = changedProps.map(([prop, name, , show]) => ({ name, value: truncate(`Now: ${show(state[prop])}\nWas: ${show(was[prop])}`, 1000) }))
+    const settingFields = changedProps.map(([prop, name, , show]) => ({ name, value: truncate(`Now: ${show(state[prop])}\nWas: ${show(was[prop])}`, 1000) }))
     // A topic goes after the name; long ones go in the description, as upstream.
     const topic = topicChange(state.topic, was.topic)
-    if (topic && !topic.description) shown.splice(changedProps[0]?.[0] === 'name' ? 1 : 0, 0, topic)
+    if (topic && !topic.description) settingFields.splice(changedProps[0]?.[0] === 'name' ? 1 : 0, 0, topic)
 
+    // Deleting a role makes Discord update every channel that had an overwrite for it; those removals
+    // are not logged. Discord may send the channel updates before or after the role delete, so this is
+    // checked here and again after the audit-log lookup.
+    const roleGone = (id, type) => type === OverwriteType.Role && !guild.roles.cache.has(id)
     const created = [...state.overwrites.keys()].filter(id => !was.overwrites.has(id))
-    const removed = [...was.overwrites.keys()].filter(id => !state.overwrites.has(id))
+    const removed = [...was.overwrites.keys()].filter(id => !state.overwrites.has(id) && !roleGone(id, was.overwrites.get(id).type))
     const updated = [...state.overwrites.keys()].filter(id => {
       const a = state.overwrites.get(id)
       const b = was.overwrites.get(id)
@@ -91,15 +99,17 @@ function createHandler ({ client, send, findEntry = findAuditEntry, wait = ms =>
     })
     const roleOf = id => guild.roles.cache.get(id)
     const whoFor = (id, type) => type === OverwriteType.Role ? `role ${roleOf(id)?.name ?? id}` : `member <@${id}>`
+    // The overwrite fields, each with the colour it gives the embed (the last one given wins): a
+    // created or removed role overwrite gives its role's colour or the default, a changed one its
+    // role's colour if it has one.
+    const parts = []
     for (const id of created) {
       const { type } = state.overwrites.get(id)
-      shown.push({ name: 'Overwrite Created', value: `For: ${truncate(whoFor(id, type), 1000)}` })
-      if (type === OverwriteType.Role) embed.color = colorOf(roleOf(id)) || COLOR
+      parts.push({ fields: [{ name: 'Overwrite Created', value: `For: ${truncate(whoFor(id, type), 1000)}` }], color: type === OverwriteType.Role ? colorOf(roleOf(id)) || COLOR : 0 })
     }
     for (const id of removed) {
       const { type } = was.overwrites.get(id)
-      shown.push({ name: 'Overwrite Removed', value: `For: ${truncate(whoFor(id, type), 1000)}` })
-      if (type === OverwriteType.Role) embed.color = colorOf(roleOf(id)) || COLOR
+      parts.push({ removal: { id, type }, fields: [{ name: 'Overwrite Removed', value: `For: ${truncate(whoFor(id, type), 1000)}` }], color: type === OverwriteType.Role ? colorOf(roleOf(id)) || COLOR : 0 })
     }
     if (updated.length) {
       const external = canUseExternalEmojis(client, guild, settings.getEventByName('channelUpdate'))
@@ -109,46 +119,73 @@ function createHandler ({ client, send, findEntry = findAuditEntry, wait = ms =>
         const a = state.overwrites.get(id)
         const b = was.overwrites.get(id)
         let title
+        let color = 0
         if (a.type === OverwriteType.Role) {
           const role = roleOf(id)
           title = `role ${role?.name ?? id}`
-          if (colorOf(role)) embed.color = colorOf(role)
+          color = colorOf(role)
         } else {
           const member = guild.members.cache.get(id)
           title = `member ${member ? formatUser(member) : id}`
         }
         const lines = permissionChanges(b, a).map(([name, setting]) => setting === 'allow' ? `${allow} ${name}` : setting === 'deny' ? `${deny} ${name}` : `⚖️ neutral/inherit ${name}`)
-        shown.push(...chunkLines(truncate(title, 200), lines))
+        parts.push({ fields: chunkLines(truncate(title, 200), lines), color })
       }
     }
-    if (!shown.length && !topic?.description) return
-    if (topic?.description) embed.description += topic.description
+    if (!settingFields.length && !parts.some(p => p.fields.length) && !topic?.description) return
 
-    const keys = new Set(changedProps.map(([, , key]) => key))
-    if (state.topic !== was.topic) keys.add('topic')
+    // The entry for this change, of the type(s) of change seen. A setting change's entry must change a
+    // setting that changed here, to the value it has now; an overwrite's entry must be for an overwrite
+    // that changed here (and, created or changed, with the allow and deny it has now).
+    const fits = new Map(changedProps.map(([prop, , key, show]) => [key, v => show(v) === show(state[prop])]))
+    if (state.topic !== was.topic) fits.set('topic', v => (v ?? '') === (state.topic ?? ''))
+    const overwriteFits = (e, ow) => (e.changes ?? []).every(c => !['allow', 'deny'].includes(c.key) || !('new' in c) || String(c.new) === String(ow[c.key]))
     const createdIds = new Set(created)
     const removedIds = new Set(removed)
     const updatedIds = new Set(updated)
     const matches = e => {
-      if (e.action === AuditLogEvent.ChannelUpdate) return (e.changes ?? []).some(c => keys.has(c.key))
-      if (e.action === AuditLogEvent.ChannelOverwriteCreate) return createdIds.has(e.extra?.id)
-      if (e.action === AuditLogEvent.ChannelOverwriteDelete) return removedIds.has(e.extra?.id)
-      if (e.action === AuditLogEvent.ChannelOverwriteUpdate) return updatedIds.has(e.extra?.id)
+      const id = e.extra?.id
+      if (e.action === AuditLogEvent.ChannelUpdate) return changesFit(e, fits)
+      if (e.action === AuditLogEvent.ChannelOverwriteCreate) return createdIds.has(id) && overwriteFits(e, state.overwrites.get(id))
+      if (e.action === AuditLogEvent.ChannelOverwriteDelete) return removedIds.has(id)
+      if (e.action === AuditLogEvent.ChannelOverwriteUpdate) return updatedIds.has(id) && overwriteFits(e, state.overwrites.get(id))
       return false
     }
-    const look = () => findEntry(guild, { type: undefined, limit: 50, targetId: newChannel.id, maxAgeMs: MAX_AGE_MS, since, matches }, logger)
+    // One fetch per type, so other servers' activity (a burst of bans) does not push this entry out of
+    // the page; usually one type changed. The newest fitting entry is taken.
+    const types = [
+      ...(fits.size ? [AuditLogEvent.ChannelUpdate] : []),
+      ...(created.length ? [AuditLogEvent.ChannelOverwriteCreate] : []),
+      ...(updated.length ? [AuditLogEvent.ChannelOverwriteUpdate] : []),
+      ...(removed.length ? [AuditLogEvent.ChannelOverwriteDelete] : [])
+    ]
+    const look = async () => {
+      let newest = null
+      for (const type of types) {
+        const entry = await findEntry(guild, { type, limit: 50, targetId: newChannel.id, maxAgeMs: MAX_AGE_MS, since, matches }, logger)
+        if (entry && (!newest || (entry.createdTimestamp ?? 0) > (newest.createdTimestamp ?? 0))) newest = entry
+      }
+      return newest
+    }
     let entry = await look()
     if (!entry) {
       await wait(RETRY_MS)
       entry = await look()
     }
+    // A role deleted since the event: its overwrite's removal is not logged either.
+    const kept = parts.filter(p => !(p.removal && roleGone(p.removal.id, p.removal.type)))
+    const shown = [...settingFields, ...kept.flatMap(p => p.fields)]
+    if (!shown.length && !topic?.description) return
+    for (const p of kept) if (p.color) embed.color = p.color
+    if (topic?.description) embed.description += topic.description
+
     const user = entry?.executor ?? null
     if (user?.bot && !settings.isLogBots()) return
 
     if (user) {
       embed.author = getAuthorField(guild.members.cache.get(user.id) ?? user)
       if (state.type === ChannelType.GuildStageVoice) {
-        embed.description = `Stage Channel **${truncate(escape(state.name ?? ''), 200)}** was ${state.topic == null ? 'closed' : 'opened'}`
+        embed.description = `Stage Channel **${truncate(escape(state.name ?? '', ['angle brackets']), 200)}** was ${state.topic == null ? 'closed' : 'opened'}`
       }
     }
     embed.fields.push(...fitFields(shown, { used: embedSize(embed) + 200, slots: 23 }))

@@ -1,6 +1,6 @@
 const { Events, AuditLogEvent } = require('discord.js')
 const escape = require('markdown-escape')
-const { findAuditEntry } = require('../utils/auditLog')
+const { findAuditEntry, changesFit } = require('../utils/auditLog')
 const { getAuthorField } = require('../utils/embeds')
 const { truncate } = require('../utils/messageText')
 
@@ -24,14 +24,15 @@ const MAX_AGE_MS = 3000
 const RETRY_MS = 3000
 
 const nowWas = (now, was, unit = '') => `► Now: **${now}**${unit}\n► Was: **${was}**${unit}`
-const text = v => v ? truncate(escape(v), 400) : 'None'
+const text = v => v ? truncate(escape(v, ['angle brackets']), 400) : 'None'
 const link = url => url ? `[This](${url})` : 'None'
 
 // The settings compared, in upstream's order: [property, audit-log change keys, (now, was, guild) =>
 // field]. The field names and texts are upstream's. Upstream also showed the voice region, which
 // servers no longer have. Settings upstream did not show (banner, owner, vanity URL, system channel
 // flags, safety alerts channel, boost progress bar) are not compared either. Discord's audit log has no
-// key for features, so a features change matches any server-update entry.
+// key for features, so a features change matches any server-update entry that does not set another
+// changed setting to a different value.
 const PROPS = [
   ['systemChannelId', ['system_channel_id'], (a, b, g) => ({ name: 'Welcome Message Channel', value: nowWas(channel(g, a), channel(g, b)) })],
   ['afkTimeout', ['afk_timeout'], (a, b) => ({ name: 'AFK Timeout', value: nowWas(a ? a / 60 : 'None', b ? b / 60 : 'None', ' minutes') })],
@@ -46,7 +47,8 @@ const PROPS = [
   ['verificationLevel', ['verification_level'], a => ({ name: 'Verification Level', value: verificationLevels[a] ?? String(a) })],
   ['mfaLevel', ['mfa_level'], (a, b) => ({ name: 'MFA Level', value: nowWas(a === 1 ? 'Enabled' : 'Disabled', b === 1 ? 'Enabled' : 'Disabled') })],
   ['explicitContentFilter', ['explicit_content_filter'], (a, b) => ({ name: 'Explicit Content Filter', value: nowWas(explicitContentLevels[a], explicitContentLevels[b]) })],
-  // Only when Discord sends widget_enabled with the update; discord.js keeps null otherwise.
+  // Only when Discord sends widget_enabled with the update; discord.js keeps null otherwise, so a
+  // change from null (not known) is not shown (see createHandler).
   ['widgetEnabled', ['widget_enabled'], (a, b) => ({ name: 'Widget Enabled', value: nowWas(a ? 'Enabled' : 'Disabled', b ? 'Enabled' : 'Disabled') })],
   ['rulesChannelId', ['rules_channel_id'], (a, b, g) => ({ name: 'Rules Channel Location', value: nowWas(channel(g, a), channel(g, b)) })],
   ['publicUpdatesChannelId', ['public_updates_channel_id'], (a, b, g) => ({ name: 'Public Updates Channel Location', value: nowWas(channel(g, a), channel(g, b)) })],
@@ -69,21 +71,31 @@ function createHandler ({ send, findEntry = findAuditEntry, wait = ms => new Pro
     const state = stateOf(newGuild)
     const was = stateOf(oldGuild)
     const since = now()
-    // A setting counts as changed when it shows differently (null and false both show "Disabled").
-    const changed = PROPS.filter(([prop, , field]) => field(state[prop], was[prop], newGuild).value !== field(was[prop], was[prop], newGuild).value)
+    // A setting counts as changed when it shows differently (null and false both show "Disabled"). The
+    // widget setting was not known when it was null (Discord sent no widget_enabled before), so a
+    // change from null is not one: the first update after a start would show a widget left on as
+    // just enabled.
+    const changed = PROPS.filter(([prop, , field]) =>
+      !(prop === 'widgetEnabled' && was[prop] === null) &&
+      field(state[prop], was[prop], newGuild).value !== field(was[prop], was[prop], newGuild).value)
     if (!changed.length) return
     const fields = changed.map(([prop, , field]) => field(state[prop], was[prop], newGuild))
 
-    // The entry for this change: one of its keys is one that changed here, so two settings changed
-    // moments apart are each credited to their own entry.
-    const keys = new Set(changed.flatMap(([, k]) => k))
+    // The entry for this change: it changes a setting that changed here, to the value it has now (see
+    // changesFit). So two people who change settings moments apart, the same one or not, are each
+    // credited with their own change, where the entry has the new value; one Discord sent without a
+    // new value (a cleared icon or description) counts by its key alone.
+    const fits = new Map()
+    for (const [prop, ks, field] of changed) {
+      for (const k of ks) fits.set(k, v => field(v, was[prop], newGuild).value === field(state[prop], was[prop], newGuild).value)
+    }
     const anyEntry = changed.some(([, k]) => !k.length)
     const look = () => findEntry(newGuild, {
       type: AuditLogEvent.GuildUpdate,
       targetId: newGuild.id,
       maxAgeMs: MAX_AGE_MS,
       since,
-      matches: e => anyEntry || (e.changes ?? []).some(c => keys.has(c.key))
+      matches: e => changesFit(e, fits, anyEntry)
     }, logger)
     let entry = await look()
     if (!entry) {
@@ -114,7 +126,7 @@ function stateOf (guild) {
 function channel (guild, id) {
   if (!id) return 'None'
   const found = guild.channels.cache.get(id)
-  return found ? escape(found.name) : id
+  return found ? escape(found.name, ['angle brackets']) : id
 }
 
 function notifications (level) {

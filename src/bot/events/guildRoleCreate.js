@@ -20,6 +20,10 @@ function createHandler ({ send, findEntry = findAuditEntry, wait = ms => new Pro
   return async role => {
     const { guild } = role
     const since = now()
+    // discord.js changes the cached role in place on a later update (a rename during the lookup), so
+    // what is shown is read now, before any wait.
+    const name = role.name
+    const isBotRole = Boolean(role.managed && role.tags?.botId)
     const look = () => findEntry(guild, { type: AuditLogEvent.RoleCreate, targetId: role.id, maxAgeMs: MAX_AGE_MS, since }, logger)
     let entry = await look()
     if (!entry) {
@@ -27,9 +31,8 @@ function createHandler ({ send, findEntry = findAuditEntry, wait = ms => new Pro
       entry = await look()
     }
     const perpetrator = entry?.executor ?? null
-    const isBotRole = Boolean(role.managed && role.tags?.botId)
     const fields = [
-      { name: 'Name', value: truncate(role.name, 1000) },
+      { name: 'Name', value: truncate(name, 1000) },
       { name: 'Type', value: isBotRole ? 'Bot' : 'User' }
     ]
     if (entry?.reason) fields.push({ name: 'Reason', value: reasonText(entry.reason) })
