@@ -47,7 +47,8 @@ const PROPS = [
   ['videoQualityMode', 'Video Quality Mode', 'video_quality_mode', v => v === VideoQualityMode.Full ? '720p' : 'Automatic']
 ]
 // A setting's value when Discord sends a change of it with no value (its default), where the text it is
-// shown as does not already read a missing value as the default (as for slow mode, bitrate and NSFW).
+// shown as does not already read a missing value (as slow mode and NSFW do, as their default; bitrate
+// reads it as 0kbps, not its default, which does no harm: a voice channel always has a bitrate).
 const MISSING = { type: ChannelType.GuildText }
 
 // A server channel changed: its settings, or its permission overwrites (one created, removed or
@@ -160,13 +161,13 @@ function createHandler ({ client, send, findEntry = findAuditEntry, wait = ms =>
     if (state.topic !== was.topic) fits.set('topic', topicTest)
     const unchanged = new Map(PROPS.filter(p => !changedProps.includes(p) && p[2] !== 'video_quality_mode').map(p => [p[2], settingTest(p)]))
     if (state.topic === was.topic) unchanged.set('topic', topicTest)
-    // A create or delete entry lists the overwrite as it was made or removed, without a side that is none:
-    // a side it leaves out is read as none too, so a later create with nothing set does not fit one that
-    // allows something. A create's sides must be the overwrite as it is now, in full. A delete's sides are
-    // Discord's copy of the overwrite, which may have bits the bot's copy lacks (bits Discord added on its
-    // side, as when it split Pin Messages from Manage Messages, see fitsBits): each side must have every
-    // bit the bot's copy had, and may have more, so a later delete of the same overwrite re-created with
-    // fewer bits does not fit.
+    // A create or delete entry lists the overwrite as it was made or removed: a side it leaves out or lists
+    // as null is read as none, so a later create with nothing set does not fit one that allows something.
+    // A create's sides must be the overwrite as it is now, in full. A delete's sides are Discord's copy of
+    // the overwrite, which may have bits the bot's copy lacks (bits Discord added on its side, as when it
+    // split Pin Messages from Manage Messages, see fitsBits): each side must have every bit the bot's copy
+    // had, and may have more, so a later delete of the same overwrite re-created with fewer bits does not
+    // fit (and one with more bits is taken only as a fallback, see exactDelete).
     const sideOf = (e, k, side) => {
       const c = (e.changes ?? []).find(c => c.key === k)
       return c && side in c ? c[side] : undefined
@@ -176,10 +177,29 @@ function createHandler ({ client, send, findEntry = findAuditEntry, wait = ms =>
       const bits = bitsOf(sideOf(e, k, 'old'))
       return bits !== null && (ow[k] & ~bits) === 0n
     })
-    const updateFits = (e, id) => {
+    // A delete entry whose sides are the bot's copy exactly is taken over one with more bits. One with
+    // more bits (a stale copy) is taken only on the second look, when no exact one has come, so a later
+    // removal of the overwrite re-created with more bits is not credited while the first removal's own
+    // entry comes within the wait.
+    const exactDelete = (e, ow) => ['allow', 'deny'].every(k => bitsOf(sideOf(e, k, 'old')) === ow[k])
+    // The newest entry of the type being looked up that fits only with a stale copy (a delete with more
+    // bits, or a change listing a stale side unchanged, below), taken on the second look if none fits in
+    // full. findEntry tries only entries for this channel, of that type and in the window, newest first.
+    let fallback = null
+    // A change entry that lists a side unchanged (a no-op, old and new as the side is now) where the bot's
+    // copy of that side differs only by lacking bits fits if the bot's copy is stale (Discord added the
+    // bits on its side, see deleteFits): the entry then changed only its other side. The event cannot show
+    // that the copy is stale, and with a fresh one such an entry is someone's later change of only the
+    // other side (A changes both sides, C reverts one, B redoes it), so it is taken as a stale delete is:
+    // only on the second look, when no entry fits in full. It must still change a side that changed here.
+    const staleNoop = (c, now, before) => 'old' in c && bitsOf(c.old) === now && bitsOf(c.new) === now && now !== before && (before & ~now) === 0n
+    const updateFit = (e, id) => {
       const [now, before] = [state.overwrites.get(id), was.overwrites.get(id)]
       const sides = (e.changes ?? []).filter(c => c.key === 'allow' || c.key === 'deny')
-      return sides.every(c => fitsBits({ now: now[c.key], was: before[c.key] })(c)) && sides.some(c => now[c.key] !== before[c.key])
+      const noops = sides.filter(c => staleNoop(c, now[c.key], before[c.key]))
+      const rest = sides.filter(c => !noops.includes(c))
+      if (!rest.every(c => fitsBits({ now: now[c.key], was: before[c.key] })(c)) || !rest.some(c => now[c.key] !== before[c.key])) return null
+      return noops.length ? 'stale' : 'full'
     }
     const createdIds = new Set(created)
     const removedIds = new Set(removed)
@@ -188,22 +208,33 @@ function createHandler ({ client, send, findEntry = findAuditEntry, wait = ms =>
       const id = e.extra?.id
       if (e.action === AuditLogEvent.ChannelUpdate) return changesFit(e, fits, { unchanged })
       if (e.action === AuditLogEvent.ChannelOverwriteCreate) return createdIds.has(id) && createFits(e, state.overwrites.get(id))
-      if (e.action === AuditLogEvent.ChannelOverwriteDelete) return removedIds.has(id) && deleteFits(e, was.overwrites.get(id))
+      if (e.action === AuditLogEvent.ChannelOverwriteDelete) {
+        if (!removedIds.has(id)) return false
+        const ow = was.overwrites.get(id)
+        if (exactDelete(e, ow)) return true
+        if (!fallback && deleteFits(e, ow)) fallback = e
+        return false
+      }
       // The only other type looked up (see types below): ChannelOverwriteUpdate.
-      return updatedIds.has(id) && updateFits(e, id)
+      if (!updatedIds.has(id)) return false
+      const fit = updateFit(e, id)
+      if (!fallback && fit === 'stale') fallback = e
+      return fit === 'full'
     }
     // One fetch per type, so other activity in this server (a burst of bans) does not push this entry out
-    // of the page; usually one type changed. The newest fitting entry is taken.
+    // of the page; usually one type changed. The newest fitting entry is taken (on the second look, of each
+    // type, the fallback when none fits in full).
     const types = [
       ...(fits.size ? [AuditLogEvent.ChannelUpdate] : []),
       ...(created.length ? [AuditLogEvent.ChannelOverwriteCreate] : []),
       ...(updated.length ? [AuditLogEvent.ChannelOverwriteUpdate] : []),
       ...(removed.length ? [AuditLogEvent.ChannelOverwriteDelete] : [])
     ]
-    const look = async () => {
+    const look = async (last) => {
       let newest = null
       for (const type of types) {
-        const entry = await findEntry(guild, { type, limit: 50, targetId: newChannel.id, maxAgeMs: MAX_AGE_MS, since, matches }, logger)
+        fallback = null
+        const entry = (await findEntry(guild, { type, limit: 50, targetId: newChannel.id, maxAgeMs: MAX_AGE_MS, since, matches }, logger)) ?? (last ? fallback : null)
         if (entry && (!newest || (entry.createdTimestamp ?? 0) > (newest.createdTimestamp ?? 0))) newest = entry
       }
       return newest
@@ -212,11 +243,11 @@ function createHandler ({ client, send, findEntry = findAuditEntry, wait = ms =>
     // second look too, so the updates for a deleted role's overwrites that arrive before the role delete
     // do not look again for nothing.
     const keptParts = () => parts.filter(p => !(p.removal && roleGone(p.removal.id, p.removal.type)))
-    let entry = await look()
+    let entry = await look(false)
     if (!entry) {
       await wait(RETRY_MS)
       if (!loggable(keptParts())) return
-      entry = await look()
+      entry = await look(true)
     }
     const kept = keptParts()
     if (!loggable(kept)) return

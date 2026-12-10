@@ -136,11 +136,11 @@ function createHandler ({ send, findEntry = findAuditEntry, wait = ms => new Pro
       for (const k of [...ks, ...opt]) fits.set(k, testOf(prop))
       for (const k of opt) optional.add(k)
     }
-    // The widget setting from not known to on: a `widget_enabled` change must turn it on; its old value
-    // cannot be compared with the bot's. It turns it on unless it lists it unchanged (on to on; a missing
-    // old value reads as off). With another setting changed, the key is optional, and a change of it
-    // that lists it unchanged still fits (a no-op) but is not shown. With nothing else changed, the
-    // entry must have the key and turn the widget on, which is then all it shows.
+    // The widget setting from not known to on: a `widget_enabled` change must leave it on; its old value
+    // cannot be compared with the bot's. With nothing else changed, the entry must have the key and turn
+    // the widget on (a missing old value reads as off), which is then all it shows. With another setting
+    // changed, the key is optional: a change of it that turns the widget on is shown, and one that lists
+    // it unchanged (on to on, a no-op) still fits but is not shown.
     const widget = same('widgetEnabled')
     const widgetTurnsOn = c => widget(c.old) !== widget(c.new)
     const widgetFits = c => widget(c.new) === widget(state.widgetEnabled) && (changed.length > 0 || widgetTurnsOn(c))
@@ -148,13 +148,14 @@ function createHandler ({ send, findEntry = findAuditEntry, wait = ms => new Pro
       fits.set('widget_enabled', widgetFits)
       if (changed.length) optional.add('widget_enabled')
     }
-    // The widget channel is known once Discord has sent the widget settings (widget_enabled comes with
-    // widget_channel_id, which is null for no channel), or when it is set.
+    // The widget settings are known before this update once Discord has sent them in an earlier one
+    // (widget_enabled comes with widget_channel_id, which is null for no channel); the widget channel also
+    // when it is set. The update that first carries them holds them by their new value (below).
     const known = prop => !(prop === 'widgetEnabled' && (was[prop] === null || state[prop] === null)) &&
       !(prop === 'widgetChannelId' && was.widgetEnabled === null && (was[prop] === null || state[prop] === null))
     // The settings that did not change, each held by its value: an entry changing one of them is not for
-    // this event, one listing it unchanged (a no-op) may be. The widget settings are left out while they
-    // are not known.
+    // this event, one listing it unchanged (a no-op) may be. The widget settings are held here only once
+    // known (see known); on the update that first carries them, below.
     for (const [prop, ks, , , opt = []] of PROPS) {
       if (same(prop)(state[prop]) === same(prop)(was[prop]) && known(prop)) for (const k of [...ks, ...opt]) unchanged.set(k, testOf(prop))
     }
@@ -167,6 +168,12 @@ function createHandler ({ send, findEntry = findAuditEntry, wait = ms => new Pro
         fits.set(k, test)
         optional.add(k)
       }
+    }
+    // The update that first carries the widget settings (the first after a start): each is held by its
+    // new value, as the old one is not known, so an entry that sets it otherwise is not for this update.
+    if (was.widgetEnabled === null && state.widgetEnabled !== null) {
+      if (!widgetOnFromNull) unchanged.set('widget_enabled', c => widget(c.new) === widget(state.widgetEnabled))
+      if (!unchanged.has('widget_channel_id') && !fits.has('widget_channel_id')) unchanged.set('widget_channel_id', c => (c.new ?? null) === state.widgetChannelId)
     }
     const anyEntry = changed.length > 0 && changed.every(([, k]) => !k.length)
     const look = () => findEntry(newGuild, {
@@ -245,6 +252,12 @@ function features (now, was) {
 // was added and removed is compared, not the lists: the gateway's list also has the features that come
 // with the server's boost level, which the list Discord logs may not. With no old list, the new one must
 // have the added features and none of the removed ones. A missing list is read as empty.
+//
+// Left exact on purpose: which features Discord's logged list has is not known. If it leaves out a
+// feature the gateway adds with another (NEWS when Community is turned on, say), the entry does not fit
+// and nothing is logged. Accepting a change whose added and removed features are only some of the
+// event's would also fit someone else's change of just those features, so it waits for evidence of
+// that shape.
 function featuresTest (now, was) {
   const added = now.filter(f => !was.includes(f))
   const removed = was.filter(f => !now.includes(f))

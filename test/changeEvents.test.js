@@ -1010,7 +1010,7 @@ test('an overwrite update entry is compared on the bits that changed; a side tha
   assert.equal(matches(update([allow, { key: 'deny', old: '0', new: String(P.SendMessages) }])), false, 'the deny did not change here')
 })
 
-test('a role colours entry may leave a colour the bot\'s copy has stale, but not change a colour that did not change', async () => {
+test('a role colours entry has every colour as the bot\'s copy had it, and changes no colour that did not change', async () => {
   const guild = guildWith()
   const find = entries({ executor: user('mod') })
   const gradient = (primary, secondary) => ({ color: primary, colors: { primaryColor: primary, secondaryColor: secondary, tertiaryColor: null } })
@@ -1019,7 +1019,7 @@ test('a role colours entry may leave a colour the bot\'s copy has stale, but not
     role('r1', 'A', { guild, ...gradient(0xff0000, 0x111111) }), role('r1', 'A', { guild, ...gradient(0x00ff00, 0x222222) }))
   const colors = (primary, secondary, tertiary = null) => ({ primary_color: primary, secondary_color: secondary, tertiary_color: tertiary })
   const { matches } = find.calls[0]
-  assert.equal(matches({ changes: [{ key: 'colors', old: colors(0xff0000, 0x222222), new: colors(0x00ff00, 0x222222) }] }), true, 'the second colour left as it is')
+  assert.equal(matches({ changes: [{ key: 'colors', old: colors(0xff0000, 0x222222), new: colors(0x00ff00, 0x222222) }] }), false, 'the second colour left as it is, from another value than the bot\'s copy had')
   assert.equal(matches({ changes: [{ key: 'colors', old: colors(0xff0000, 0x111111), new: colors(0x00ff00, 0x222222) }] }), true)
   assert.equal(matches({ changes: [{ key: 'colors', old: colors(0xff0000, 0x333333), new: colors(0x00ff00, 0x222222) }] }), false, 'the second colour from another value')
   assert.equal(matches({ changes: [{ key: 'colors', old: colors(0xff0000, 0x222222, 0x444444), new: colors(0x00ff00, 0x222222) }] }), false, 'the third colour did not change here')

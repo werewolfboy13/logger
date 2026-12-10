@@ -1259,7 +1259,11 @@ test('server: a widget from null to on with no entry turning it on is not logged
   const entries = [
     entryOf(T0 - 100, '401', AuditLogEvent.GuildUpdate, '100', [{ key: 'widget_channel_id', new_value: '600' }]),
     entryOf(T0 - 100, '401', AuditLogEvent.GuildUpdate, '100', [{ key: 'widget_enabled', old_value: true, new_value: true }]),
-    entryOf(T0 - 100, '401', AuditLogEvent.GuildUpdate, '100', [{ key: 'widget_enabled', old_value: true, new_value: false }])
+    entryOf(T0 - 100, '401', AuditLogEvent.GuildUpdate, '100', [{ key: 'widget_enabled', old_value: true, new_value: false }]),
+    // nor one with only settings it leaves as they are: with nothing else changed, the entry must turn
+    // the widget on
+    entryOf(T0 - 100, '401', AuditLogEvent.GuildUpdate, '100', [{ key: 'name', old_value: 'G', new_value: 'G' }]),
+    entryOf(T0 - 100, '401', AuditLogEvent.GuildUpdate, '100', [{ key: 'widget_channel_id', new_value: null }])
   ]
   const { calls: looked, findEntry } = lookups()
   fakeAudit(guild, () => [], [T0 + 10, T0 + 3010])
@@ -1307,4 +1311,173 @@ test('a created overwrite is credited to its entry, which lists the deny as null
   const send = recorder()
   await load('channelUpdate').createHandler({ client: clientFor(client), ...deps(send, { now: () => T0 }) })(old, updated)
   assert.match(idOf(send.sent[0]), /User = 401/)
+})
+
+// review round 7
+
+// The update that first carries the widget settings (the first after a start) holds them by their new
+// value: A (401) renames the server, and that update carries the widget off with no channel; A's entry is
+// late. C reverts the name, and B (402) renames it again, turning the widget on or setting a widget
+// channel in the same save. B's entry fits on the name, but this update shows the widget off with no
+// channel.
+for (const [label, change] of [['turns the widget on', { key: 'widget_enabled', old_value: false, new_value: true }], ['sets a widget channel', { key: 'widget_channel_id', new_value: '651' }]]) {
+  test(`credit: a server rename whose update carries the widget settings is not credited to a later rename that ${label}`, async () => {
+    const { client, guild } = setup()
+    const [oldGuild, newGuild] = emitted(client, Events.GuildUpdate, () => client.actions.GuildUpdate.handle({ id: '100', name: 'X', widget_enabled: false, widget_channel_id: null }))
+    assert.equal(oldGuild.widgetEnabled, null)
+    const a = entryOf(T0 - 100, '401', AuditLogEvent.GuildUpdate, '100', [{ key: 'name', old_value: 'G', new_value: 'X' }])
+    const b = entryOf(T0 + 1500, '402', AuditLogEvent.GuildUpdate, '100', [{ key: 'name', old_value: 'G', new_value: 'X' }, change])
+    fakeAudit(guild, clock => clock >= T0 + 2000 ? [b, a] : [], [T0 + 10, T0 + 3010])
+    const send = recorder()
+    await load('guildUpdate').createHandler(deps(send, { now: () => T0 }))(oldGuild, newGuild)
+    assert.equal(send.sent[0].embeds[0].author.name, 'name401')
+  })
+}
+// ...and the widget turned on from null with no channel is not credited to B's later entry that turns it
+// on and also sets a widget channel.
+test('credit: the widget turned on from null with no channel is not credited to a later entry that also sets a widget channel', async () => {
+  const { client, guild } = setup()
+  const [oldGuild, newGuild] = widgetOnAfterStart(client)
+  const a = entryOf(T0 - 100, '401', AuditLogEvent.GuildUpdate, '100', [{ key: 'widget_enabled', old_value: false, new_value: true }])
+  const b = entryOf(T0 + 1500, '402', AuditLogEvent.GuildUpdate, '100', [{ key: 'widget_enabled', old_value: false, new_value: true }, { key: 'widget_channel_id', new_value: '651' }])
+  fakeAudit(guild, clock => clock >= T0 + 2000 ? [b, a] : [], [T0 + 10, T0 + 3010])
+  const send = recorder()
+  await load('guildUpdate').createHandler(deps(send, { now: () => T0 }))(oldGuild, newGuild)
+  assert.equal(send.sent[0].embeds[0].author.name, 'name401')
+})
+
+// A delete entry with the overwrite's sides as the bot's copy had them wins over one with more bits: A
+// (401) removes the Mods overwrite, and A's entry is late; B (402) re-creates it with one more allow bit
+// and removes it. B's entry fits only as a stale copy, so it is not taken while A's comes within the wait,
+// whether B's is already in the page on the first look or comes with A's on the second.
+const removalOf = (at, userId, allow, deny = '0') => ({ at, user_id: userId, action_type: AuditLogEvent.ChannelOverwriteDelete, target_id: '600', options: mods, changes: [{ key: 'id', old_value: '500' }, { key: 'type', old_value: 0 }, { key: 'allow', old_value: allow }, { key: 'deny', old_value: deny }] })
+for (const [label, b, visible] of [
+  ['comes with it on the second look', removalOf(T0 + 1500, '402', String(P.ViewChannel | P.SendMessages | P.EmbedLinks)), (a, b) => clock => clock >= T0 + 2000 ? [b, a] : []],
+  ['is in the page on the first look', removalOf(T0 + 5, '402', String(P.ViewChannel | P.SendMessages | P.EmbedLinks)), (a, b) => clock => clock >= T0 + 2000 ? [b, a] : [b]]
+]) {
+  test(`credit: an overwrite removal is credited to its exact entry over a later one with more bits that ${label}`, async () => {
+    const { client, guild } = setup()
+    const { old, updated } = client.actions.ChannelUpdate.handle(rawChannel({ permission_overwrites: [] }))
+    const a = removalOf(T0 - 100, '401', String(P.ViewChannel | P.SendMessages))
+    const calls = countedAudit(guild, visible(a, b), [T0 + 10, T0 + 3010])
+    const send = recorder()
+    await load('channelUpdate').createHandler({ client: clientFor(client), ...deps(send, { now: () => T0 }) })(old, updated)
+    assert.match(idOf(send.sent[0]), /User = 401/)
+    assert.equal(calls.length, 2)
+  })
+}
+// A removal whose only entry has more bits than the bot's copy (a stale copy) is still credited to it, on
+// the second look.
+test('credit: an overwrite removal whose only entry has more bits than the bot\'s copy is credited on the second look', async () => {
+  const { client, guild } = setup([rawChannel({ permission_overwrites: [{ id: '500', type: 0, allow: stale, deny: '0' }] })])
+  const { old, updated } = client.actions.ChannelUpdate.handle(rawChannel({ permission_overwrites: [] }))
+  const calls = countedAudit(guild, () => [removalOf(T0 - 100, '401', migrated)], [T0 + 10, T0 + 3010])
+  const send = recorder()
+  await load('channelUpdate').createHandler({ client: clientFor(client), ...deps(send, { now: () => T0 }) })(old, updated)
+  assert.match(idOf(send.sent[0]), /User = 401/)
+  assert.equal(calls.length, 2)
+})
+
+// A removal whose only entry lacks a bit the bot's copy had (here the deny) is not credited to it, not
+// even as a fallback: it is a removal of the overwrite re-created with fewer bits.
+test('credit: an overwrite removal is not credited to its only entry, which lacks the deny the bot\'s copy had', async () => {
+  const { client, guild } = setup([rawChannel({ permission_overwrites: [{ id: '500', type: 0, allow: String(P.ViewChannel), deny: String(P.SendMessages) }] })])
+  const { old, updated } = client.actions.ChannelUpdate.handle(rawChannel({ permission_overwrites: [] }))
+  fakeAudit(guild, () => [removalOf(T0 - 100, '402', String(P.ViewChannel))], [T0 + 10, T0 + 3010])
+  const send = recorder()
+  await load('channelUpdate').createHandler({ client: clientFor(client), ...deps(send, { now: () => T0 }) })(old, updated)
+  assert.match(idOf(send.sent[0]), /Unknown/)
+})
+// The fallback is the newest entry that fits with a stale copy on the second look: not an older one seen
+// on the first look (402's, 2.5 s before the event, a removal of the same overwrite before it was
+// re-created), when the event's own (401) comes on the second.
+test('credit: a stale-copy removal is credited to the newest fitting entry on the second look, not an older one seen on the first', async () => {
+  const { client, guild } = setup([rawChannel({ permission_overwrites: [{ id: '500', type: 0, allow: stale, deny: '0' }] })])
+  const { old, updated } = client.actions.ChannelUpdate.handle(rawChannel({ permission_overwrites: [] }))
+  const [older, own] = [removalOf(T0 - 2500, '402', migrated), removalOf(T0 - 100, '401', migrated)]
+  fakeAudit(guild, clock => clock >= T0 + 2000 ? [own, older] : [older], [T0 + 10, T0 + 3010])
+  const send = recorder()
+  await load('channelUpdate').createHandler({ client: clientFor(client), ...deps(send, { now: () => T0 }) })(old, updated)
+  assert.match(idOf(send.sent[0]), /User = 401/)
+})
+
+// Each colour of a colours entry with old colours must be as the bot's copy had it: A (401) makes a
+// gradient, setting the main colour and a second one; C reverts only the main colour, and B (402) sets
+// it again. B's entry lists the second colour as already set, which A's event shows it was not.
+test('credit: a gradient made by A is not credited to B, who later set only the main colour again', async () => {
+  const { client, guild } = setup()
+  client.actions.GuildRoleUpdate.handle({ guild_id: '100', role: rawRole('500', 'Mods', { color: 255, colors: colors(255) }) })
+  const [oldRole, role] = emitted(client, Events.GuildRoleUpdate, () => client.actions.GuildRoleUpdate.handle({ guild_id: '100', role: rawRole('500', 'Mods', { color: 0xff0000, colors: colors(0xff0000, 0x0000ff) }) }))
+  const a = entryOf(T0 - 100, '401', AuditLogEvent.RoleUpdate, '500', [{ key: 'color', old_value: 255, new_value: 0xff0000 }, { key: 'colors', old_value: colors(255), new_value: colors(0xff0000, 0x0000ff) }])
+  const b = entryOf(T0 + 1500, '402', AuditLogEvent.RoleUpdate, '500', [{ key: 'color', old_value: 255, new_value: 0xff0000 }, { key: 'colors', old_value: colors(255, 0x0000ff), new_value: colors(0xff0000, 0x0000ff) }])
+  fakeAudit(guild, clock => clock >= T0 + 2000 ? [b, a] : [], [T0 + 10, T0 + 3010])
+  const send = recorder()
+  await load('guildRoleUpdate').createHandler(deps(send, { now: () => T0 }))(oldRole, role)
+  assert.match(idOf(send.sent[0]), /Perpetrator = 401/)
+})
+
+// The server's fields are built from the copies at the event, before the wait: a channel in a field is
+// named as it was then, though renamed during the wait.
+test('server: a channel in a field is named as it was at the event, though renamed during the wait', async () => {
+  const rules = { id: '652', type: 0, guild_id: '100', name: 'updates', position: 10, permission_overwrites: [] }
+  const { client, guild } = setup([rawChannel(), rules], { rules_channel_id: null })
+  const [oldGuild, newGuild] = emitted(client, Events.GuildUpdate, () => client.actions.GuildUpdate.handle({ id: '100', rules_channel_id: '652' }))
+  fakeAudit(guild, clock => clock >= T0 + 2000 ? [entryOf(T0 - 100, '401', AuditLogEvent.GuildUpdate, '100', [{ key: 'rules_channel_id', new_value: '652' }])] : [], [T0 + 10, T0 + 3010])
+  const wait = async () => { client.actions.ChannelUpdate.handle({ ...rules, name: 'renamed' }) }
+  const send = recorder()
+  await load('guildUpdate').createHandler(deps(send, { now: () => T0, wait }))(oldGuild, newGuild)
+  assert.equal(guild.channels.cache.get('652').name, 'renamed')
+  assert.equal(fieldsOf(send.sent[0])['Rules Channel Location'], '► Now: **updates**\n► Was: **None**')
+})
+
+// The bot's copy of the overwrite's allow lacks Pin Messages (Discord added it on its side), and a
+// moderator (401) denies Add Reactions: an entry that also lists the allow unchanged, as Discord has it,
+// is credited when no entry fits in full, on the second look.
+const migratedAllow = { key: 'allow', old_value: migrated, new_value: migrated }
+const denied = { key: 'deny', old_value: '0', new_value: String(P.AddReactions) }
+const staleOverwrite = () => {
+  const { client, guild } = setup([rawChannel({ permission_overwrites: [{ id: '500', type: 0, allow: stale, deny: '0' }] })])
+  const { old, updated } = client.actions.ChannelUpdate.handle(rawChannel({ permission_overwrites: [{ id: '500', type: 0, allow: migrated, deny: String(P.AddReactions) }] }))
+  return { client, guild, old, updated }
+}
+const overwriteChange = (at, userId, changes) => ({ ...entryOf(at, userId, AuditLogEvent.ChannelOverwriteUpdate, '600', changes), options: mods })
+test('credit: an overwrite change is credited to its entry listing a side unchanged that the bot\'s copy has stale, on the second look', async () => {
+  const { client, guild, old, updated } = staleOverwrite()
+  const calls = countedAudit(guild, () => [overwriteChange(T0 - 100, '401', [migratedAllow, denied])], [T0 + 10, T0 + 3010])
+  const send = recorder()
+  await load('channelUpdate').createHandler({ client: clientFor(client), ...deps(send, { now: () => T0 }) })(old, updated)
+  assert.match(idOf(send.sent[0]), /User = 401/)
+  assert.equal(calls.length, 2)
+})
+// ...but not over an entry that fits in full: A (401) adds Pin Messages and denies Add Reactions in one
+// save, and A's entry is late; C reverts the deny, and B (402) denies it again, with Discord listing the
+// allow unchanged. B's entry fits only if the bot's copy were stale.
+for (const [label, visible] of [['with it on the second look', (a, b) => clock => clock >= T0 + 2000 ? [b, a] : []], ['on the first look', (a, b) => clock => clock >= T0 + 2000 ? [b, a] : [b]]]) {
+  test(`credit: an overwrite change is credited to its full entry over a later one listing a changed side unchanged, ${label}`, async () => {
+    const { client, guild, old, updated } = staleOverwrite()
+    const a = overwriteChange(T0 - 100, '401', [{ key: 'allow', old_value: stale, new_value: migrated }, denied])
+    const b = overwriteChange(T0 + 1000, '402', [migratedAllow, denied])
+    fakeAudit(guild, visible(a, b), [T0 + 10, T0 + 3010])
+    const send = recorder()
+    await load('channelUpdate').createHandler({ client: clientFor(client), ...deps(send, { now: () => T0 }) })(old, updated)
+    assert.match(idOf(send.sent[0]), /User = 401/)
+  })
+}
+// ...and an entry must still change a side that changed here: one listing only sides unchanged does not
+// fit, even as a fallback, and nor does one listing the allow unchanged where the bot's copy had more bits.
+test('credit: an overwrite change entry that changes no side, or lists unchanged a side that lost bits, does not fit', async () => {
+  for (const changes of [[migratedAllow], [migratedAllow, { key: 'deny', old_value: String(P.AddReactions), new_value: String(P.AddReactions) }]]) {
+    const { client, guild, old, updated } = staleOverwrite()
+    fakeAudit(guild, () => [overwriteChange(T0 - 100, '401', changes)], [T0 + 10, T0 + 3010])
+    const send = recorder()
+    await load('channelUpdate').createHandler({ client: clientFor(client), ...deps(send, { now: () => T0 }) })(old, updated)
+    assert.match(idOf(send.sent[0]), /Unknown/, JSON.stringify(changes))
+  }
+
+  const second = setup([rawChannel({ permission_overwrites: [{ id: '500', type: 0, allow: migrated, deny: '0' }] })])
+  const changed = second.client.actions.ChannelUpdate.handle(rawChannel({ permission_overwrites: [{ id: '500', type: 0, allow: stale, deny: String(P.AddReactions) }] }))
+  fakeAudit(second.guild, () => [overwriteChange(T0 - 100, '401', [{ key: 'allow', old_value: stale, new_value: stale }, denied])], [T0 + 10, T0 + 3010])
+  const sent = recorder()
+  await load('channelUpdate').createHandler({ client: clientFor(second.client), ...deps(sent, { now: () => T0 }) })(changed.old, changed.updated)
+  assert.match(idOf(sent.sent[0]), /Unknown/)
 })

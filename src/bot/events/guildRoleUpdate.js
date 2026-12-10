@@ -148,15 +148,14 @@ function unchangedKeys (state, was) {
   return unchanged
 }
 
-// A test of a `colors` change: its colours must be the role's now, and each colour it changes (where it
-// has old colours) must be one that changed here, from the colour the role had. A colour it leaves as
-// it is need not be what the bot's copy had, as for the permissions (see fitsBits): that copy may be
-// stale. With no colour changed here, it is the test for colours held unchanged.
+// A test of a `colors` change: its colours must be the role's now and, where it has old colours, the
+// role's before, each of them: unlike the permissions (see fitsBits), Discord is not known to change a
+// role's colours without an update, so the bot's copy is not stale. With no colour changed here, it is
+// the test for colours held unchanged.
 function colorsTest (state, was) {
   return c => {
     const [now, before] = [colorsOf(c.new), colorsOf(c.old)]
-    return COLORS.every(([prop]) => now[prop] === state[prop] &&
-      (!('old' in c) || before[prop] === now[prop] || (state[prop] !== was[prop] && before[prop] === was[prop])))
+    return COLORS.every(([prop]) => now[prop] === state[prop] && (!('old' in c) || before[prop] === was[prop]))
   }
 }
 
