@@ -9,7 +9,9 @@ const { formatUser } = require('../utils/formatUser')
 const RETRY_MS = 4000
 // How old (from the event) a ban entry for the user may be to count as this ban: tight on the first
 // look, so a softban moments before is not taken for it; wider on the second, for an entry Discord
-// wrote late (by then the newest entry, listed first, is this ban).
+// wrote late (by then the newest entry, listed first, is this ban). When shutdown cuts the wait short,
+// a late entry may not be written yet, so the second look stays tight: an older ban of the same user
+// is not taken for this one, and the ban is logged with an unknown perpetrator instead.
 const FIRST_LOOK_MAX_AGE_MS = 3000
 const MAX_AGE_MS = 15000
 
@@ -22,8 +24,8 @@ function createHandler ({ send, findEntry = findAuditEntry, wait = ms => new Pro
     const look = maxAgeMs => findEntry(guild, { type: AuditLogEvent.MemberBanAdd, targetId: user.id, maxAgeMs, since }, logger)
     let entry = await look(FIRST_LOOK_MAX_AGE_MS)
     if (!entry) {
-      await wait(RETRY_MS)
-      entry = await look(MAX_AGE_MS)
+      const cutShort = await wait(RETRY_MS) === true
+      entry = await look(cutShort ? FIRST_LOOK_MAX_AGE_MS : MAX_AGE_MS)
     }
     const perpetrator = entry?.executor ?? null
     await send({
