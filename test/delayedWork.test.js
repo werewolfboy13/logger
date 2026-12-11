@@ -79,7 +79,7 @@ test('shutdown cuts a ban\'s second look short, and waits for its log', async ()
   await banning
 })
 
-test('shutdown cuts a deleted invite\'s wait short, and waits for it to leave the cache', async () => {
+test('shutdown cuts a deleted invite\'s wait short and leaves it cached, so a join during shutdown still matches it', async () => {
   const calls = []
   stub('bot/modules/invitecache.js', {
     noteDeleted: (id, code) => calls.push(['note', code]),
@@ -89,7 +89,19 @@ test('shutdown cuts a deleted invite\'s wait short, and waits for it to leave th
   const deleting = require(src('bot/events/inviteDelete.js')).handle({ code: 'abc', guild: { id: 'g1' } })
   await tick()
   assert.equal(delayed.sleeping(), 1)
+  const started = Date.now()
   await delayed.finish()
-  assert.deepEqual(calls, [['note', 'abc'], ['delete', 'abc']])
+  assert.ok(Date.now() - started < 1000, 'not the full wait')
   await deleting
+  assert.deepEqual(calls, [['note', 'abc']], 'noted as deleted, but not removed from the cache')
+})
+
+test('after its full wait, a deleted invite leaves the cache', async () => {
+  const calls = []
+  const handle = require(src('bot/events/inviteDelete.js')).createHandler({
+    inviteCache: { noteDeleted: (id, code) => calls.push(['note', code]), deleteInvite: async (id, code) => calls.push(['delete', code]) },
+    wait: async () => false
+  })
+  await handle({ code: 'abc', guild: { id: 'g1' } })
+  assert.deepEqual(calls, [['note', 'abc'], ['delete', 'abc']])
 })
