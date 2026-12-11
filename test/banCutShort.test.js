@@ -33,19 +33,29 @@ for (const [label, cut, entries, want] of [
 // The same through the bot's real wiring: handle() with the shared delayed work, cut short by finish().
 test('real wiring: finish() cuts the wait short, and an older ban of the same user is not credited', async () => {
   const src = relative => require.resolve(path.join(__dirname, '..', 'src', relative))
-  const sent = []
-  const sender = src('bot/modules/webhooksender.js')
-  require.cache[sender] = { id: sender, filename: sender, loaded: true, exports: async p => { sent.push(p) } }
-  for (const file of ['bot/modules/delayedWork.js', 'bot/events/guildBanAdd.js']) delete require.cache[src(file)]
-  global.logger = { warn () {}, info () {}, error () {}, debug () {} }
-  const delayed = require(src('bot/modules/delayedWork.js')).botDelayedWork()
-  const { client, guild } = world()
-  let looks = 0
-  guild.fetchAuditLogs = async () => page(guild, looks++ === 0 ? [] : [{ at: Date.now() - 10000, user: '402', reason: 'softban' }])
-  const banning = require(src('bot/events/guildBanAdd.js')).handle({ guild, user: client.users._add(rawUser('202')), reason: null })
-  while (delayed.sleeping() === 0) await new Promise(resolve => setImmediate(resolve))
-  await delayed.finish()
-  await banning
-  assert.equal(looks, 2)
-  assert.match(sent[0].embeds[0].fields.find(f => f.name === 'ID').value, /Perpetrator = Unknown/)
+  const files = ['bot/modules/webhooksender.js', 'bot/modules/delayedWork.js', 'bot/events/guildBanAdd.js']
+  const savedLogger = global.logger
+  try {
+    const sent = []
+    for (const file of files) delete require.cache[src(file)]
+    const sender = src(files[0])
+    require.cache[sender] = { id: sender, filename: sender, loaded: true, exports: async p => { sent.push(p) } }
+    global.logger = { warn () {}, info () {}, error () {}, debug () {} }
+    const delayed = require(src('bot/modules/delayedWork.js')).botDelayedWork()
+    const { client, guild } = world()
+    let looks = 0
+    guild.fetchAuditLogs = async () => page(guild, looks++ === 0 ? [] : [{ at: Date.now() - 10000, user: '402', reason: 'softban' }])
+    const banning = require(src('bot/events/guildBanAdd.js')).handle({ guild, user: client.users._add(rawUser('202')), reason: null })
+    for (let i = 0; delayed.sleeping() === 0; i++) {
+      assert.ok(i < 100, 'handle() never waited with the shared delayed work')
+      await new Promise(resolve => setImmediate(resolve))
+    }
+    await delayed.finish()
+    await banning
+    assert.equal(looks, 2)
+    assert.match(sent[0].embeds[0].fields.find(f => f.name === 'ID').value, /Perpetrator = Unknown/)
+  } finally {
+    for (const file of files) delete require.cache[src(file)]
+    global.logger = savedLogger
+  }
 })

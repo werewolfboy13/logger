@@ -79,7 +79,7 @@ test('shutdown cuts a ban\'s second look short, and waits for its log', async ()
   await banning
 })
 
-test('shutdown cuts a deleted invite\'s wait short and leaves it cached, so a join during shutdown still matches it', async () => {
+test('shutdown cuts a deleted invite\'s wait short and leaves it in the cache', async () => {
   const calls = []
   stub('bot/modules/invitecache.js', {
     noteDeleted: (id, code) => calls.push(['note', code]),

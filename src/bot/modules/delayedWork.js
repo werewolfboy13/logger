@@ -7,9 +7,10 @@
 //   emojiUpdate, through utils/emojiLog);
 // - a deleted invite stays cached a moment for a join that may still arrive (inviteDelete).
 // Each passes wait() into its handler and tracks the handler's run. Shutdown cuts those waits short
-// and waits for the handlers to finish, so their last audit-log look and their log still happen, and
-// the invite is still removed, before Discord is disconnected and Redis closes. (A handler that logs
-// only with an entry still logs nothing when Discord has not written it by then.)
+// and waits for the handlers to finish, so their last audit-log look and their log still happen
+// before Discord is disconnected and Redis closes. (A handler that logs only with an entry still logs
+// nothing when Discord has not written it by then. A deleted invite whose wait is cut short stays
+// cached; see inviteDelete.)
 //
 // track(promise): a handler's run, awaited by finish().
 // wait(ms):       resolves to false after ms, or to true at once when finish() is called (or has
