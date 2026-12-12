@@ -14,11 +14,15 @@ function poolConfig (env) {
   }
 }
 
-// Creates the tables and indexes if they do not exist.
+// Creates the tables, columns and indexes if they do not exist.
 async function ensureTables (pool) {
   await pool.query('CREATE TABLE IF NOT EXISTS messages ( id TEXT PRIMARY KEY, author_id TEXT NOT NULL, content TEXT, attachment_b64 TEXT, ts TIMESTAMPTZ )')
   await pool.query('CREATE INDEX IF NOT EXISTS messages_ts_idx ON messages (ts)')
+  await pool.query('CREATE TABLE IF NOT EXISTS message_attachments ( id SERIAL PRIMARY KEY, message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE, filename TEXT NOT NULL, content_type TEXT NOT NULL, data BYTEA NOT NULL )')
+  await pool.query('CREATE INDEX IF NOT EXISTS message_attachments_message_id_idx ON message_attachments (message_id)')
   await pool.query('CREATE TABLE IF NOT EXISTS guilds ( id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, ignored_channels TEXT[], disabled_events TEXT[], event_logs JSON, log_bots BOOL, custom_settings JSON )')
+  await pool.query("ALTER TABLE guilds ADD COLUMN IF NOT EXISTS features JSONB DEFAULT '{}'::jsonb")
+  await pool.query("ALTER TABLE guilds ADD COLUMN IF NOT EXISTS ignored_users TEXT[] DEFAULT '{}'")
 }
 
 // Creates the tables if they do not exist. Throws when the database cannot be reached or a statement

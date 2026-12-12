@@ -47,8 +47,18 @@ async function getMessagesByIds (messageIds) {
   return Promise.all(message.rows.map(decryptMessageDoc))
 }
 
+async function getMessageAttachments (messageID) {
+  const res = await pool.query('SELECT filename, content_type, data FROM message_attachments WHERE message_id=$1 ORDER BY id ASC', [messageID])
+  return res.rows.map(row => ({
+    name: row.filename,
+    contentType: row.content_type,
+    data: aes.decrypt(row.data)
+  }))
+}
+
 exports.getMessageById = getMessageById
 exports.getMessagesByAuthor = getMessagesByAuthor
 exports.getAllGuilds = getAllGuilds
 exports.getGuild = getGuild
 exports.getMessagesByIds = getMessagesByIds
+exports.getMessageAttachments = getMessageAttachments

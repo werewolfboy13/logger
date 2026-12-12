@@ -147,8 +147,8 @@ async function runInteractiveSetup ({ interaction, mode, ctx }) {
   const setupEmbed = {
     title: 'Welcome to the Logger setup utility',
     description: isPresets
-      ? 'Use the option selector below to choose preset events for logging to **here**. For more details, see `/help guide: Usage` and `/help`.'
-      : 'Use the option selector below to choose individual events for logging to **here**. For more details, see `/help guide: Usage` and `/help`.',
+      ? 'Use the option selector below to choose preset events for logging to **here**. For extra toggles (who deleted a message, ignore users, image logging), see `/features`. For more details, see `/help guide: Usage` and `/help`.'
+      : 'Use the option selector below to choose individual events for logging to **here**. For extra toggles (who deleted a message, ignore users, image logging), see `/features`. For more details, see `/help guide: Usage` and `/help`.',
     color: EMBED_COLORS.PURPLED_BLUE,
     thumbnail: { url: avatarOf(interaction.user, 64) }
   }

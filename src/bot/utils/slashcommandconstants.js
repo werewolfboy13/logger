@@ -1,4 +1,5 @@
 const { ApplicationCommandOptionType, ChannelType, InteractionContextType, PermissionFlagsBits } = require('discord.js')
+const { archiveMaxMessages } = require('../config')
 
 const LOGGABLE_CHANNEL_TYPES = [ChannelType.GuildText, ChannelType.GuildVoice, ChannelType.GuildCategory]
 
@@ -39,10 +40,10 @@ const commands = [
       {
         type: ApplicationCommandOptionType.Integer,
         name: 'amount',
-        description: 'The number of messages to archive (between 5 and 1000)',
+        description: 'The number of messages to archive',
         required: true,
         min_value: 5,
-        max_value: 1000
+        max_value: 10000
       }
     ]
   },
@@ -101,6 +102,32 @@ const commands = [
         ]
       }
     ]
+  },
+  {
+    name: 'ignoreuser',
+    description: 'Toggles ignoring a user (skip storing their messages and logging their events)',
+    default_member_permissions: String(PermissionFlagsBits.ManageGuild),
+    options: [
+      {
+        type: ApplicationCommandOptionType.User,
+        name: 'user',
+        description: 'The user to toggle ignoring'
+      },
+      {
+        type: ApplicationCommandOptionType.String,
+        name: 'optional',
+        description: 'List or reset ignored users',
+        choices: [
+          { name: 'list ignored users', value: 'list' },
+          { name: 'reset ignored users', value: 'reset' }
+        ]
+      }
+    ]
+  },
+  {
+    name: 'features',
+    description: 'Toggle server features (who deleted a message, ignore users, image logging)',
+    default_member_permissions: String(PermissionFlagsBits.ManageGuild)
   },
   {
     name: 'reset',
@@ -186,8 +213,17 @@ const developerCommands = [
   }
 ]
 
-function buildCommands ({ disableInviteCommands = false, includeDeveloper = false } = {}) {
-  const base = disableInviteCommands ? commands.filter(c => c.name !== 'invite') : [...commands]
+function buildCommands ({ disableInviteCommands = false, includeDeveloper = false, env = process.env } = {}) {
+  const maxArchive = archiveMaxMessages(env)
+  const base = (disableInviteCommands ? commands.filter(c => c.name !== 'invite') : [...commands])
+    .map(c => c.name !== 'archive'
+      ? c
+      : {
+          ...c,
+          options: c.options.map(opt => opt.name === 'amount'
+            ? { ...opt, max_value: maxArchive, description: `The number of messages to archive (between 5 and ${maxArchive})` }
+            : opt)
+        })
   // Global commands restrict execution to guilds via `contexts` (guild-scoped commands omit `contexts`).
   if (includeDeveloper) return [...base, ...developerCommands]
   return base.map(c => ({ ...c, contexts: [InteractionContextType.Guild] }))

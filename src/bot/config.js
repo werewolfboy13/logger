@@ -11,6 +11,32 @@ const REQUIRED_ENV = [
 
 const DEFAULT_RETENTION_DAYS = 2
 const MAX_RETENTION_DAYS = 36500
+const DEFAULT_ARCHIVE_MAX_MESSAGES = 10000
+const MAX_ARCHIVE_MESSAGES = 100000
+const DEFAULT_IMAGE_LOG_MAX_BYTES = 8 * 1024 * 1024
+const MIN_IMAGE_LOG_BYTES = 1024
+const MAX_IMAGE_LOG_BYTES = 25 * 1024 * 1024
+
+function parseBool (value, fallback) {
+  if (value === undefined || value === null) return fallback
+  const norm = String(value).trim().toLowerCase()
+  if (!norm) return fallback
+  if (norm === 'true' || norm === '1' || norm === 'yes') return true
+  if (norm === 'false' || norm === '0' || norm === 'no') return false
+  return fallback
+}
+
+function parseBoundedInt (raw, { name, fallback, min, max, logger }) {
+  if (raw === undefined || raw === null) return fallback
+  const trimmed = String(raw).trim()
+  if (!trimmed) return fallback
+  if (/^\d+$/.test(trimmed)) {
+    const parsed = Number.parseInt(trimmed, 10)
+    if (parsed >= min && parsed <= max) return parsed
+  }
+  logger?.warn?.(`Invalid ${name} (${trimmed}); using default ${fallback}.`)
+  return fallback
+}
 
 // Returns the names of the required variables that are unset or empty.
 function missingEnv (env) {
@@ -57,14 +83,54 @@ function pasteConfig (env = process.env) {
   return { endpoint, token, baseUrl }
 }
 
+// Instance defaults for the per-server /features toggles.
+function featureDefaults (env = process.env) {
+  return {
+    whoDeleted: parseBool(env?.DEFAULT_WHO_DELETED, true),
+    ignoreUsers: parseBool(env?.DEFAULT_IGNORE_USERS, true),
+    imageLogging: parseBool(env?.DEFAULT_IMAGE_LOGGING, false)
+  }
+}
+
+// When true, image logging is forced off for every server regardless of per-server settings.
+function isImageLoggingDisabled (env = process.env) {
+  return parseBool(env?.DISABLE_IMAGE_LOGGING, false)
+}
+
+function archiveMaxMessages (env = process.env, logger) {
+  return parseBoundedInt(env?.ARCHIVE_MAX_MESSAGES, {
+    name: 'ARCHIVE_MAX_MESSAGES',
+    fallback: DEFAULT_ARCHIVE_MAX_MESSAGES,
+    min: 5,
+    max: MAX_ARCHIVE_MESSAGES,
+    logger
+  })
+}
+
+function imageLogMaxBytes (env = process.env, logger) {
+  return parseBoundedInt(env?.IMAGE_LOG_MAX_BYTES, {
+    name: 'IMAGE_LOG_MAX_BYTES',
+    fallback: DEFAULT_IMAGE_LOG_MAX_BYTES,
+    min: MIN_IMAGE_LOG_BYTES,
+    max: MAX_IMAGE_LOG_BYTES,
+    logger
+  })
+}
+
 module.exports = {
   REQUIRED_ENV,
   DEFAULT_RETENTION_DAYS,
   MAX_RETENTION_DAYS,
+  DEFAULT_ARCHIVE_MAX_MESSAGES,
+  DEFAULT_IMAGE_LOG_MAX_BYTES,
   missingEnv,
   retentionDays,
   creatorIds,
   isCreator,
   ownerContact,
-  pasteConfig
+  pasteConfig,
+  featureDefaults,
+  isImageLoggingDisabled,
+  archiveMaxMessages,
+  imageLogMaxBytes
 }

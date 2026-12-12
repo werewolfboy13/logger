@@ -58,6 +58,7 @@ let handler = null
 module.exports = {
   on: Events.GuildMemberAdd,
   guildId: member => member.guild.id,
+  userId: member => member.id,
   settingsName: 'guildMemberAdd',
   createHandler,
   handle: (...args) => {

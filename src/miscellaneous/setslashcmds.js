@@ -51,7 +51,8 @@ async function run ({
     applicationId,
     scope,
     guildId,
-    disableInviteCommands: env.DISABLE_INVITE_COMMANDS === 'true'
+    disableInviteCommands: env.DISABLE_INVITE_COMMANDS === 'true',
+    env
   })
   log.log(`Registered ${count} ${scope} slash command(s) successfully.`)
   return count

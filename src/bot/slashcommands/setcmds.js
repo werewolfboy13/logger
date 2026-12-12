@@ -28,7 +28,8 @@ module.exports = {
         applicationId: client.application?.id ?? client.user.id,
         scope,
         guildId: interaction.guildId,
-        disableInviteCommands: env.DISABLE_INVITE_COMMANDS === 'true'
+        disableInviteCommands: env.DISABLE_INVITE_COMMANDS === 'true',
+        env
       })
       const label = scope === 'guild' ? 'Guild' : 'Globally'
       const msg = `${label} set ${count} slash command(s) successfully.`

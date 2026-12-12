@@ -8,7 +8,7 @@
 const MAX_PENDING_DELETES = 50000
 const RETRY_CHUNK = 1000
 
-function createMessageStore ({ batcher, getMessageById, getMessagesByIds, deleteMessages, logger = console, maxPendingDeletes = MAX_PENDING_DELETES, retryChunk = RETRY_CHUNK }) {
+function createMessageStore ({ batcher, getMessageById, getMessagesByIds, getMessageAttachments = null, deleteMessages, logger = console, maxPendingDeletes = MAX_PENDING_DELETES, retryChunk = RETRY_CHUNK }) {
   const pendingDeletes = new Set() // ids whose DELETE failed, oldest first, retried by retryDeletes()
   const running = new Set() // removals still running, awaited on shutdown
 
@@ -61,14 +61,19 @@ function createMessageStore ({ batcher, getMessageById, getMessagesByIds, delete
     // The result comes once the stored copies are read. The DELETE runs after the read (it would find
     // nothing before), but the log does not wait for it: during an outage it waits for the running
     // writes and its own timeout. close() waits for it.
-    take (ids, wanted = async () => true) {
+    take (ids, wanted = async () => true, { includeAttachments = false } = {}) {
       if (!ids.length) return Promise.resolve([])
       const buffered = new Map()
+      const bufferedAttachments = new Map()
       for (const id of ids) {
         try {
           const row = batcher.getMessage(id)
           if (row) buffered.set(id, row)
         } catch {} // a row that does not decrypt is still forgotten below
+        try {
+          const atts = batcher.getAttachments?.(id)
+          if (atts?.length) bufferedAttachments.set(id, atts)
+        } catch {}
       }
       batcher.forget(ids)
 
@@ -81,6 +86,21 @@ function createMessageStore ({ batcher, getMessageById, getMessagesByIds, delete
           logger.warn(`Reading ${ids.length} deleted message(s) from storage failed: ${e?.message ?? e}`)
         }
         for (const [id, row] of buffered) found.set(id, row) // the buffer's copy is newer
+        const wantAttachments = typeof includeAttachments === 'function' ? Boolean(await includeAttachments()) : Boolean(includeAttachments)
+        if (wantAttachments) {
+          for (const [id, row] of found) {
+            if (bufferedAttachments.has(id)) {
+              row.attachments = bufferedAttachments.get(id)
+            } else if (getMessageAttachments) {
+              try {
+                const atts = await getMessageAttachments(id)
+                if (atts?.length) row.attachments = atts
+              } catch (e) {
+                logger.warn(`Reading attachments for deleted message ${id} failed: ${e?.message ?? e}`)
+              }
+            }
+          }
+        }
         return [...found.values()].sort((a, b) => Number(a.ts) - Number(b.ts))
       })()
       const removal = reading.then(() => {}, () => {}).then(() => deleteFromPostgres(ids))
@@ -112,6 +132,7 @@ function botMessageStore () {
       batcher: require('../../db/messageBatcher'),
       getMessageById: read.getMessageById,
       getMessagesByIds: read.getMessagesByIds,
+      getMessageAttachments: read.getMessageAttachments,
       deleteMessages: require('../../db/interfaces/postgres/delete').deleteMessages,
       logger: global.logger ?? console
     })

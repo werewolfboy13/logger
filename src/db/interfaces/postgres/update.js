@@ -78,10 +78,42 @@ async function setEventsLogId (guildID, channelID, events) {
 
 async function resetGuildSettings (guildID) {
   await pool.query(
-    'UPDATE guilds SET event_logs=$1, ignored_channels=$2, disabled_events=$3, log_bots=$4, custom_settings=$5 WHERE id=$6',
+    "UPDATE guilds SET event_logs=$1, ignored_channels=$2, disabled_events=$3, log_bots=$4, custom_settings=$5, features='{}'::jsonb, ignored_users='{}' WHERE id=$6",
     [{ ...eventLogs }, [], [], false, {}, guildID]
   )
   await cacheGuild(guildID)
+}
+
+async function setGuildFeature (guildID, key, enabled) {
+  await getDoc(guildID)
+  const patch = JSON.stringify({ [key]: Boolean(enabled) })
+  await pool.query("UPDATE guilds SET features = COALESCE(features, '{}'::jsonb) || $1::jsonb WHERE id=$2", [patch, guildID])
+  await cacheGuild(guildID)
+  return Boolean(enabled)
+}
+
+async function toggleIgnoreUser (guildID, userID) {
+  const doc = await getDoc(guildID)
+  const list = [...(doc.ignored_users || [])]
+  let ignored = true
+  if (list.includes(userID)) {
+    list.splice(list.indexOf(userID), 1)
+    ignored = false
+  } else {
+    list.push(userID)
+  }
+  await pool.query('UPDATE guilds SET ignored_users=$1 WHERE id=$2', [list, guildID])
+  if (global.bot?.guildSettingsCache?.[guildID]) {
+    global.bot.guildSettingsCache[guildID].ignoredUsers = list
+  }
+  return ignored
+}
+
+async function clearIgnoredUsers (guildID) {
+  await pool.query('UPDATE guilds SET ignored_users=$1 WHERE id=$2', [[], guildID])
+  if (global.bot?.guildSettingsCache?.[guildID]) {
+    global.bot.guildSettingsCache[guildID].ignoredUsers = []
+  }
 }
 
 // async function setEventsRawLogs (guildID, channelID, events) {
@@ -175,5 +207,8 @@ exports.setAllEventsOneId = setAllEventsOneId
 exports.setEventsLogId = setEventsLogId
 exports.clearIgnoredChannels = clearIgnoredChannels
 exports.resetGuildSettings = resetGuildSettings
+exports.setGuildFeature = setGuildFeature
+exports.toggleIgnoreUser = toggleIgnoreUser
+exports.clearIgnoredUsers = clearIgnoredUsers
 // exports.setEventsRawLogs = setEventsRawLogs
 exports.updateMessageByID = updateMessageByID

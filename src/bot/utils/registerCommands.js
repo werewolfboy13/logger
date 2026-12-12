@@ -8,7 +8,8 @@ async function registerSlashCommands ({
   applicationId,
   scope,
   guildId,
-  disableInviteCommands = false
+  disableInviteCommands = false,
+  env = process.env
 }) {
   if (scope !== 'global' && scope !== 'guild') {
     throw new Error(`Invalid scope "${scope}"; expected "global" or "guild".`)
@@ -18,7 +19,8 @@ async function registerSlashCommands ({
   }
   const body = buildCommands({
     disableInviteCommands,
-    includeDeveloper: scope === 'guild'
+    includeDeveloper: scope === 'guild',
+    env
   })
   const route = scope === 'guild'
     ? Routes.applicationGuildCommands(applicationId, guildId)

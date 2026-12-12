@@ -34,6 +34,7 @@ let handler = null
 module.exports = {
   on: Events.GuildBanRemove,
   guildId: ban => ban.guild.id,
+  userId: ban => ban.user.id,
   settingsName: 'guildBanRemove',
   createHandler,
   handle: (...args) => {

@@ -67,6 +67,7 @@ let handler = null
 module.exports = {
   on: Events.VoiceStateUpdate,
   guildId: (oldState, newState) => newState.guild.id,
+  userId: (oldState, newState) => newState.id,
   settingsName: 'voiceStateUpdate',
   capture: (oldState, newState) => ({ change: voiceChange(oldState, newState), since: Date.now() }),
   createHandler,

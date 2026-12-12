@@ -13,6 +13,8 @@ const { hasChannelPerms } = require('../utils/permissions')
 //   guildId       optional (...args) => guild id. When present, the event is a server log: it only
 //                 runs when the server has a log channel set for it, the bot may manage webhooks and
 //                 view the audit log there, and the server has not disabled it.
+//   userId        optional (...args) => user id. When present with guildId, events for a user on
+//                 the server's ignored_users list (while Ignore Users is enabled) are skipped.
 //   settingsName  with guildId: the event's key in the stored settings (event_logs, disabled_events).
 //                 These keep their eris-era names, so existing settings keep working.
 //   requiredPerms with guildId: extra permissions the bot needs in the log channel (eris names).
@@ -50,6 +52,11 @@ function createEventRegistrar ({ client, cacheGuild, logger, confirmLogChannel =
     }
     const settings = client.guildSettingsCache[guildId]
     if (!settings) return
+
+    if (event.userId) {
+      const uid = event.userId(...args)
+      if (uid && settings.isUserIgnored?.(uid)) return
+    }
 
     const logChannelId = settings.event_logs?.[event.settingsName]
     if (!logChannelId) return

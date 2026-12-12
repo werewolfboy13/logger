@@ -29,6 +29,7 @@ function createHandler ({ client, cacheGuild, findStored, updateStored, send, lo
     const settings = client.guildSettingsCache[newMessage.guildId]
     if (!settings) return null
     if (isIgnoredChannel(settings, newMessage.channelId, newMessage.channel)) return null
+    if (settings.isUserIgnored?.(newMessage.author.id)) return null
     if (newMessage.author.bot && !settings.isLogBots()) return null
 
     const before = await findStored(newMessage.id)

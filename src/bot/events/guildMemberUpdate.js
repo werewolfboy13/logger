@@ -30,6 +30,7 @@ function createHandler ({ client, cacheGuild, send, findEntry = findAuditEntry, 
     if (!client.guildSettingsCache[guild.id]) await cacheGuild(guild.id)
     const settings = client.guildSettingsCache[guild.id]
     if (!settings) return
+    if (settings.isUserIgnored?.(member.id)) return
     const known = !oldMember.partial
     const logs = name => logsEvent(settings, name)
     const author = getAuthorField(member)

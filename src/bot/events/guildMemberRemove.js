@@ -18,6 +18,7 @@ function createHandler ({ client, cacheGuild, send, findEntry = findAuditEntry, 
     if (member.id === client.user.id) return // the bot was removed: guildDelete handles it
     if (!client.guildSettingsCache[guild.id]) await cacheGuild(guild.id)
     const settings = client.guildSettingsCache[guild.id]
+    if (!settings || settings.isUserIgnored?.(member.id)) return
     if (!canPost(client, settings, 'guildMemberKick') && !canPost(client, settings, 'guildMemberRemove')) return
 
     const kick = await findEntry(guild, { type: AuditLogEvent.MemberKick, targetId: member.id, maxAgeMs: KICK_MAX_AGE_MS, since: now() }, logger)

@@ -37,11 +37,12 @@ async function createGuild (guild) {
   } catch (e) { }
 }
 
-// Stores a new message (through the batcher). The discord.js message is not changed.
-async function cacheMessage (message) {
+// Stores a new message (through the batcher) with optional encrypted image attachments.
+// The discord.js message is not changed.
+async function cacheMessage (message, attachments = []) {
   const { storedContent } = require('../../../bot/utils/messageText')
   const sent = message.createdTimestamp ? new Date(message.createdTimestamp) : new Date()
-  await batchHandler.addItem([message.id, message.author.id, aes.encrypt(storedContent(message.content)), '', sent.toISOString()])
+  await batchHandler.addItem([message.id, message.author.id, aes.encrypt(storedContent(message.content)), '', sent.toISOString()], attachments)
 }
 
 exports.cacheMessage = cacheMessage

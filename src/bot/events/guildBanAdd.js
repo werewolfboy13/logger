@@ -50,6 +50,7 @@ let handler = null
 module.exports = {
   on: Events.GuildBanAdd,
   guildId: ban => ban.guild.id,
+  userId: ban => ban.user.id,
   settingsName: 'guildBanAdd',
   createHandler,
   RETRY_MS,

@@ -1,12 +1,15 @@
 const format = require('pg-format')
 
+const INSERT_ATTACHMENT_SQL = 'INSERT INTO message_attachments (message_id, filename, content_type, data) SELECT $1, $2, $3, $4 WHERE EXISTS (SELECT 1 FROM messages WHERE id = $1)'
+
 // Messages are buffered in memory and written to Postgres in batches. flush() writes whatever is
 // buffered; the bot calls it every minute and on shutdown, so a quiet server's messages do not wait
 // for a full batch and a restart does not lose the buffer.
 //
-// When a write fails, its rows go back to the front of the buffer and full-batch writes pause for
-// retryDelayMs; the timed flush retries meanwhile. The buffer holds at most maxRows: past that, during
-// a long database outage, the oldest rows are dropped, with a warning.
+// When a write fails, its rows (and any encrypted image attachments) go back to the front of the
+// buffer and full-batch writes pause for retryDelayMs; the timed flush retries meanwhile. The buffer
+// holds at most maxRows (and at most maxAttachmentBytes of encrypted images): past that, during a
+// long database outage, the oldest rows are dropped, with a warning.
 //
 // Deleted messages are forgotten (forget): dropped from the buffer and remembered for forgetMs, so a
 // write that fails and puts its rows back, or a later write, can never store them again.
@@ -16,15 +19,45 @@ function createBatcher ({
   size,
   logger = console,
   maxRows = 100000,
+  maxAttachmentBytes = 64 * 1024 * 1024,
   retryDelayMs = 30 * 1000,
   forgetMs = 10 * 60 * 1000,
   now = () => Date.now()
 }) {
   const batchSize = Number.parseInt(size, 10) > 0 ? Number.parseInt(size, 10) : 1000
   let batch = []
+  const pendingAttachments = new Map() // message id -> [{ filename, contentType, data: encryptedBuf }]
+  let bufferedAttachmentBytes = 0
   const inFlight = new Map() // running write -> its rows
+  const inFlightAttachments = new Map() // running write -> Map<messageId, attachments[]>
   let pausedUntil = 0
   const forgotten = new Map() // message id -> remembered until
+
+  const bytesOf = list => list.reduce((sum, a) => sum + (a.data?.length ?? 0), 0)
+
+  function setPendingAttachments (id, list) {
+    if (!list?.length) return
+    const existing = pendingAttachments.get(id)
+    if (existing) {
+      bufferedAttachmentBytes -= bytesOf(existing)
+      pendingAttachments.delete(id)
+    }
+    const sizeBytes = bytesOf(list)
+    if (bufferedAttachmentBytes + sizeBytes > maxAttachmentBytes) {
+      logger.warn(`Buffered image attachments exceed ${maxAttachmentBytes} bytes; dropping images for message ${id}.`)
+      return
+    }
+    pendingAttachments.set(id, list)
+    bufferedAttachmentBytes += sizeBytes
+  }
+
+  function deletePendingAttachments (id) {
+    const existing = pendingAttachments.get(id)
+    if (!existing) return null
+    pendingAttachments.delete(id)
+    bufferedAttachmentBytes -= bytesOf(existing)
+    return existing
+  }
 
   function isForgotten (id) {
     const until = forgotten.get(id)
@@ -34,16 +67,24 @@ function createBatcher ({
     return false
   }
 
-  function putBack (rows) {
+  function putBack (rows, attachmentsMap) {
     // concat, not unshift(...rows), which throws on very large arrays.
-    batch = rows.filter(row => !isForgotten(row[0])).concat(batch)
+    const kept = rows.filter(row => !isForgotten(row[0]))
+    batch = kept.concat(batch)
+    if (attachmentsMap) {
+      for (const row of kept) {
+        const list = attachmentsMap.get(row[0])
+        if (list?.length) setPendingAttachments(row[0], list)
+      }
+    }
     trim()
   }
 
   function trim () {
     if (batch.length > maxRows) {
       const dropped = batch.length - maxRows
-      batch.splice(0, dropped)
+      const removed = batch.splice(0, dropped)
+      for (const row of removed) deletePendingAttachments(row[0])
       logger.warn(`Message buffer is full (${maxRows} rows): dropped the ${dropped} oldest. Is Postgres reachable?`)
     }
   }
@@ -54,19 +95,52 @@ function createBatcher ({
     // it was unset, so the buffer never drained.
     const toSubmit = batch.splice(0, batchSize)
     if (toSubmit.length === 0) return Promise.resolve(0)
+    const batchAttachments = new Map()
+    for (const row of toSubmit) {
+      const list = deletePendingAttachments(row[0])
+      if (list?.length) batchAttachments.set(row[0], list)
+    }
+
     const write = (async () => {
       let poolClient
       let failure
+      let inTx = false
       try {
         poolClient = await pool.getPostgresClient()
         // Messages deleted while this write waited for a connection are left out.
         const rows = toSubmit.filter(row => !isForgotten(row[0]))
-        if (rows.length) await poolClient.query(format('INSERT INTO messages (id, author_id, content, attachment_b64, ts) VALUES %L ON CONFLICT DO NOTHING', rows))
+        if (!rows.length) {
+          pausedUntil = 0
+          return 0
+        }
+        const attachmentEntries = []
+        for (const row of rows) {
+          const list = batchAttachments.get(row[0])
+          if (list?.length) {
+            for (const att of list) attachmentEntries.push([row[0], att.filename, att.contentType, att.data])
+          }
+        }
+        const insertMessagesSql = format('INSERT INTO messages (id, author_id, content, attachment_b64, ts) VALUES %L ON CONFLICT DO NOTHING', rows)
+        if (!attachmentEntries.length) {
+          await poolClient.query(insertMessagesSql)
+        } else {
+          await poolClient.query('BEGIN')
+          inTx = true
+          await poolClient.query(insertMessagesSql)
+          for (const params of attachmentEntries) {
+            await poolClient.query(INSERT_ATTACHMENT_SQL, params)
+          }
+          await poolClient.query('COMMIT')
+          inTx = false
+        }
         pausedUntil = 0
         return rows.length
       } catch (e) {
         failure = e
-        putBack(toSubmit)
+        if (inTx && poolClient) {
+          try { await poolClient.query('ROLLBACK') } catch {}
+        }
+        putBack(toSubmit, batchAttachments)
         pausedUntil = now() + retryDelayMs
         throw e
       } finally {
@@ -75,13 +149,19 @@ function createBatcher ({
       }
     })()
     inFlight.set(write, toSubmit)
-    write.then(() => inFlight.delete(write), () => inFlight.delete(write))
+    if (batchAttachments.size) inFlightAttachments.set(write, batchAttachments)
+    const cleanup = () => {
+      inFlight.delete(write)
+      inFlightAttachments.delete(write)
+    }
+    write.then(cleanup, cleanup)
     return write
   }
 
-  async function addItem (messageAsArray) {
+  async function addItem (messageAsArray, attachments = []) {
     if (isForgotten(messageAsArray[0])) return
     batch.push(messageAsArray)
+    if (attachments?.length) setPendingAttachments(messageAsArray[0], attachments)
     trim()
     if (batch.length >= batchSize && now() >= pausedUntil) {
       try {
@@ -129,6 +209,24 @@ function createBatcher ({
     }
   }
 
+  // Decrypted image attachments held in memory for a buffered or in-flight message, or null if none.
+  function getAttachments (messageID) {
+    if (isForgotten(messageID)) return null
+    let list = pendingAttachments.get(messageID)
+    if (!list) {
+      for (const map of inFlightAttachments.values()) {
+        list = map.get(messageID)
+        if (list) break
+      }
+    }
+    if (!list?.length) return null
+    return list.map(a => ({
+      name: a.filename,
+      contentType: a.contentType,
+      data: aes.decrypt(a.data)
+    }))
+  }
+
   // Changes a message's text in memory. content: already in stored form (messageText.storedContent).
   // Returns 'buffered' (the new text is what will be written), 'writing' (the row is in a write that is
   // running: changed too, so a failed write puts back the new text, but Postgres may get the old text;
@@ -165,6 +263,7 @@ function createBatcher ({
     for (const id of ids) {
       forgotten.delete(id)
       forgotten.set(id, until)
+      deletePendingAttachments(id)
     }
     const before = batch.length
     batch = batch.filter(m => !ids.has(m[0]))
@@ -192,7 +291,22 @@ function createBatcher ({
     return batch.some(m => m[0] === messageID)
   }
 
-  return { addItem, submitBatch, flush, getMessage, updateMessage, forget, settled, isBuffered, isForgotten, size: () => batch.length, forgottenCount: () => forgotten.size, batchSize }
+  return {
+    addItem,
+    submitBatch,
+    flush,
+    getMessage,
+    getAttachments,
+    updateMessage,
+    forget,
+    settled,
+    isBuffered,
+    isForgotten,
+    size: () => batch.length,
+    attachmentBytes: () => bufferedAttachmentBytes,
+    forgottenCount: () => forgotten.size,
+    batchSize
+  }
 }
 
 module.exports = createBatcher({
@@ -201,3 +315,4 @@ module.exports = createBatcher({
   size: process.env.MESSAGE_BATCH_SIZE
 })
 module.exports.createBatcher = createBatcher
+module.exports.INSERT_ATTACHMENT_SQL = INSERT_ATTACHMENT_SQL

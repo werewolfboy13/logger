@@ -31,6 +31,7 @@ let handler = null
 module.exports = {
   on: Events.VoiceStateUpdate,
   guildId: (oldState, newState) => newState.guild.id,
+  userId: (oldState, newState) => newState.id,
   settingsName: 'voiceChannelLeave',
   capture: (oldState, newState) => voiceChange(oldState, newState),
   createHandler,

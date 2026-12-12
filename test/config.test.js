@@ -1,6 +1,21 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const { missingEnv, REQUIRED_ENV, DEFAULT_RETENTION_DAYS, retentionDays, creatorIds, isCreator, ownerContact, pasteConfig } = require('../src/bot/config')
+const {
+  missingEnv,
+  REQUIRED_ENV,
+  DEFAULT_RETENTION_DAYS,
+  DEFAULT_ARCHIVE_MAX_MESSAGES,
+  DEFAULT_IMAGE_LOG_MAX_BYTES,
+  retentionDays,
+  creatorIds,
+  isCreator,
+  ownerContact,
+  pasteConfig,
+  featureDefaults,
+  isImageLoggingDisabled,
+  archiveMaxMessages,
+  imageLogMaxBytes
+} = require('../src/bot/config')
 const { fakeLogger } = require('./helpers')
 
 const complete = Object.fromEntries(REQUIRED_ENV.map(name => [name, 'x']))
@@ -73,4 +88,24 @@ test('pasteConfig treats unset or blank endpoint as disabled and strips trailing
     token: 'secret',
     baseUrl: 'https://paste.example'
   })
+})
+
+test('featureDefaults, isImageLoggingDisabled, archiveMaxMessages and imageLogMaxBytes parse env safely', () => {
+  assert.deepEqual(featureDefaults({}), { whoDeleted: true, ignoreUsers: true, imageLogging: false })
+  assert.deepEqual(featureDefaults({ DEFAULT_WHO_DELETED: 'false', DEFAULT_IGNORE_USERS: '0', DEFAULT_IMAGE_LOGGING: 'true' }), {
+    whoDeleted: false,
+    ignoreUsers: false,
+    imageLogging: true
+  })
+  assert.equal(isImageLoggingDisabled({}), false)
+  assert.equal(isImageLoggingDisabled({ DISABLE_IMAGE_LOGGING: 'true' }), true)
+
+  const logger = fakeLogger()
+  assert.equal(archiveMaxMessages({}, logger), DEFAULT_ARCHIVE_MAX_MESSAGES)
+  assert.equal(archiveMaxMessages({ ARCHIVE_MAX_MESSAGES: '2500' }, logger), 2500)
+  assert.equal(archiveMaxMessages({ ARCHIVE_MAX_MESSAGES: '2' }, logger), DEFAULT_ARCHIVE_MAX_MESSAGES)
+  assert.equal(imageLogMaxBytes({}, logger), DEFAULT_IMAGE_LOG_MAX_BYTES)
+  assert.equal(imageLogMaxBytes({ IMAGE_LOG_MAX_BYTES: '1048576' }, logger), 1048576)
+  assert.equal(imageLogMaxBytes({ IMAGE_LOG_MAX_BYTES: '100' }, logger), DEFAULT_IMAGE_LOG_MAX_BYTES)
+  assert.equal(logger.calls.warn.length, 2)
 })

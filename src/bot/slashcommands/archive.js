@@ -1,17 +1,18 @@
 const sa = require('superagent')
 const { MessageFlags } = require('discord.js')
-const { pasteConfig } = require('../config')
+const { pasteConfig, archiveMaxMessages } = require('../config')
 const { EMBED_COLORS } = require('../utils/constants')
 const { getEmbedFooter, getAuthorField } = require('../utils/embeds')
 const { formatUser, avatarOf } = require('../utils/formatUser')
 
 const MIN_ARCHIVE = 5
-const MAX_ARCHIVE = 1000
 const PAGE_SIZE = 100
+const PROGRESS_STEP = 1000
 
-async function fetchMessages (channel, amount, interactionId = null) {
+async function fetchMessages (channel, amount, interactionId = null, onProgress = null) {
   const collected = []
   let before
+  let nextProgress = PROGRESS_STEP
   while (collected.length < amount) {
     const remaining = amount - collected.length
     // Fetch one extra on the first page when skipping our own deferred thinking message so a
@@ -24,6 +25,10 @@ async function fetchMessages (channel, amount, interactionId = null) {
       if (interactionId && (msg.interactionMetadata?.id === interactionId || msg.interaction?.id === interactionId)) continue
       collected.push(msg)
       if (collected.length >= amount) break
+    }
+    if (onProgress && amount > PROGRESS_STEP && collected.length >= nextProgress && collected.length < amount) {
+      nextProgress += PROGRESS_STEP
+      await onProgress(collected.length, amount)
     }
     before = batch[batch.length - 1].id
     if (batch.length < limit) break
@@ -65,12 +70,13 @@ module.exports = {
     const env = ctx.env ?? process.env
     const http = ctx.http ?? sa
     const amount = interaction.options.getInteger('amount')
+    const maxArchive = archiveMaxMessages(env, logger)
 
-    if (!Number.isInteger(amount) || amount < MIN_ARCHIVE || amount > MAX_ARCHIVE) {
+    if (!Number.isInteger(amount) || amount < MIN_ARCHIVE || amount > maxArchive) {
       await interaction.reply({
         embeds: [{
           title: 'Unsuccessful',
-          description: `Amount must be between ${MIN_ARCHIVE} and ${MAX_ARCHIVE}.`,
+          description: `Amount must be between ${MIN_ARCHIVE} and ${maxArchive}.`,
           thumbnail: { url: avatarOf(interaction.user, 64) },
           color: EMBED_COLORS.RED,
           footer: getEmbedFooter(client.user),
@@ -82,7 +88,10 @@ module.exports = {
     }
 
     await interaction.deferReply()
-    const fetchedMessages = await fetchMessages(interaction.channel, amount, interaction.id)
+    const onProgress = (done, total) => interaction.editReply({
+      content: `Archiving messages... (${done} / ${total})`
+    }).catch(() => {})
+    const fetchedMessages = await fetchMessages(interaction.channel, amount, interaction.id, onProgress)
     const archivable = fetchedMessages.filter(m => !m.applicationId)
     const pasteString = formatArchive(archivable)
     const paste = pasteConfig(env)
@@ -91,6 +100,7 @@ module.exports = {
       try {
         const url = await uploadPaste(paste, pasteString || 'No messages were able to be archived', http)
         await interaction.editReply({
+          content: null,
           embeds: [{
             title: 'Success',
             description: `Archived ${archivable.length} messages: ${url}`,
@@ -103,6 +113,7 @@ module.exports = {
       } catch (e) {
         logger?.error?.('Failed to upload archive paste:', e)
         await interaction.editReply({
+          content: null,
           embeds: [{
             title: 'Error',
             description: 'Failed to upload archive to the configured paste server.',
@@ -117,6 +128,7 @@ module.exports = {
     }
 
     await interaction.editReply({
+      content: null,
       embeds: [{
         title: 'Success',
         description: `Archived ${archivable.length} messages`,
