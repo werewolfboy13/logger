@@ -9,9 +9,10 @@
 ## Port status (this branch)
 
 This branch moves Logger from the eris library to discord.js, ahead of a public Docker image
-(`werewolfboy13/logger` on Docker Hub, no login needed). All seven discord.js port steps are done
-(events, slash commands, `/setup`, `/reset`, `/status`, and `eris` removed); former Patreon
-features and the CI/publishing workflow are next before the first public image release.
+(`werewolfboy13/logger` on Docker Hub, no login needed). All seven discord.js port steps and the
+former Patreon features (`/features`, `/ignoreuser`, who-deleted audit lookup, bigger `/archive`,
+and encrypted image logging) are done; the CI/publishing workflow is next before the first public
+image release.
 
 | Step | What it covers | Status |
 |---|---|---|
@@ -22,8 +23,8 @@ features and the CI/publishing workflow are next before the first public image r
 | 5 | Voice and emoji logs | Done |
 | 6 | Slash commands and `/setup`, new `/reset` and `/status` | Done |
 | 7 | Remove eris | Done |
-| — | Former Patreon features as normal settings | In progress |
-| — | Docker image, compose file, setup guide, first release | In progress: Dockerfile, compose files and [setup guide](docs/SELFHOST.md) done; CI & image publishing next |
+| — | Former Patreon features as normal settings | Done |
+| — | Docker image, compose file, setup guide, first release | In progress: Dockerfile, compose files and [setup guide](docs/SELFHOST.md) done; CI & image publishing in progress |
 
 The first usable image is planned after step 6, roughly two to three weeks out (as of
 2026-12-04). The full plan is in [docs/plan/PLAN.md](docs/plan/PLAN.md).
