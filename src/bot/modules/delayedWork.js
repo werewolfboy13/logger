@@ -44,7 +44,10 @@ function createDelayedWork () {
   async function finish () {
     finishing = true
     for (const wake of [...sleeping]) wake(true)
-    await Promise.allSettled([...running])
+    // Loop until idle (bounded) in case another handler is tracked while the first batch settles.
+    for (let pass = 0; pass < 20 && running.size > 0; pass++) {
+      await Promise.allSettled([...running])
+    }
   }
 
   // running() and sleeping(): counts, for tests.

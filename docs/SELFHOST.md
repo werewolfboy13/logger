@@ -37,7 +37,9 @@ through `<`, and Windows PowerShell 5.1's `>` corrupts them.
    would replace your `.env` and its keys. If it is an old install from upstream (it has a
    `docker-compose.yml` and a `pgdata` folder), follow "Moving from upstream's `docker-compose.yml`"
    below instead. Otherwise move it aside (`mv ~/logger ~/logger-aside`, using a name that doesn't
-   exist yet) and paste the block again.
+   exist yet) and paste the block again. If that moved-aside setup had ever run on this machine,
+   copy `AES_KEY` and `PGPASSWORD` from `~/logger-aside/.env` into the new `.env` (Postgres keeps
+   the password it first started with, and stored messages need the original `AES_KEY`).
 
 2. Create the bot in the [Discord developer portal](https://discord.com/developers/applications):
    - **New Application**, then **Bot**. Copy the token (**Reset Token**).
@@ -234,14 +236,17 @@ Run the backup in the logger folder, kept in your home folder on the main disk. 
 hard links, which USB drives formatted exFAT or FAT32 and some network shares don't support: there
 it stops with an `ln` error and `Backup failed, nothing kept`. Those drives also can't keep `.env`
 and the backups readable only by you. If your logger folder is on one, make a new one in your home
-folder (step 1 of the quick start, or the clone block in Building from source), copy `.env` (it is
-hidden, so copy it by name), any `.dump` files and any compose files you added across from the old
-folder, run `chmod 600` on the copied `.env` and dumps, and start the bot from the new folder as you
-normally do. Delete the old folder from the drive only once `docker compose ps` in the new folder
-shows the bot healthy, and empty the Trash before unplugging the drive. That hides the files but
-doesn't wipe them: if the drive will leave your hands, reset the bot token in the Discord developer
-portal and erase the drive with an option that overwrites it. `compose.yaml` names the project, so
-the new folder uses the same database.
+folder (if `~/logger` is a symlink to the drive folder, move the link aside first; then run step 1
+of the quick start, or the clone block in Building from source). Copy `.env` (it is hidden, so copy
+it by name), any `.dump` files, `compose.dhi.yaml`, and any override or other files you added across
+from the old folder, run `chmod 600` on the copied `.env` and dumps, verify the copy
+(`cmp old/.env ~/logger/.env`), and start the bot from the new folder as you normally do. Delete the
+old folder from the drive only once `docker compose ps` in the new folder shows the bot healthy, and
+empty the Trash (or network-share recycle bin / snapshots) before unplugging the drive. That hides
+the files but doesn't guarantee they are wiped on flash drives: if the drive will leave your hands,
+reset the bot token in the Discord developer portal (plus any webhook URL or paste token you set),
+put the new values in `.env` and run `docker compose up -d`, and overwrite-erase the drive.
+`compose.yaml` names the project, so the new folder uses the same database.
 
 Copy backups to a drive only as an extra copy: anyone who has the drive can read them.
 

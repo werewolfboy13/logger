@@ -317,3 +317,20 @@ test('at most maxPendingDeletes failed DELETEs are kept; the oldest are dropped,
   assert.deepEqual(batches, [['c', 'd', 'e']], 'the newest are kept')
   assert.equal(store.pendingDeletes(), 0)
 })
+
+test('re-failing an already queued id keeps its original place in the pendingDeletes cap', async () => {
+  const batches = []
+  let down = true
+  const store = bareStore(async ids => { batches.push(ids); if (down) throw new Error('down') }, { maxPendingDeletes: 3 })
+  await store.take(['a', 'b', 'c'])
+  await store.settled()
+  // Re-failing 'a' must NOT move 'a' to the back; when 'd' fails, 'a' is still the oldest and dropped.
+  await store.take(['a'])
+  await store.settled()
+  await store.take(['d'])
+  await store.settled()
+  down = false
+  batches.length = 0
+  await store.retryDeletes()
+  assert.deepEqual(batches, [['b', 'c', 'd']])
+})

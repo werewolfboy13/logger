@@ -1929,3 +1929,37 @@ test('cut short: a removed member overwrite with no entry is still logged, as Un
   assert.equal(fieldsOf(send.sent[0])['Overwrite Removed'], 'For: member <@400>')
   assert.match(idOf(send.sent[0]), /User = Unknown, no audit log entry/)
 })
+// One removal's own entry does not prove another role removal had one: only the member removal is logged.
+test('cut short: a member removal with its exact entry does not log a role removal that has none', async () => {
+  const { client, guild } = setup([rawChannel({
+    permission_overwrites: [
+      { id: '400', type: 1, allow: String(P.ViewChannel), deny: '0' },
+      { id: '500', type: 0, allow: String(P.ViewChannel | P.SendMessages), deny: '0' }
+    ]
+  })])
+  const { old, updated } = client.actions.ChannelUpdate.handle(rawChannel({ permission_overwrites: [] }))
+  const memberRemoval = {
+    at: T0 - 100,
+    user_id: '401',
+    action_type: AuditLogEvent.ChannelOverwriteDelete,
+    target_id: '600',
+    options: { id: '400', type: '1' },
+    changes: [{ key: 'id', old_value: '400' }, { key: 'type', old_value: 1 }, { key: 'allow', old_value: String(P.ViewChannel) }, { key: 'deny', old_value: '0' }]
+  }
+  fakeAudit(guild, clock => clock >= T0 + 2000 ? [memberRemoval] : [], [T0 + 10, T0 + 3010])
+  const send = recorder()
+  await load('channelUpdate').createHandler({ client: clientFor(client), ...deps(send, { now: () => T0, wait: cutShort }) })(old, updated)
+  assert.equal(send.sent.length, 1)
+  const removedFields = send.sent[0].embeds[0].fields.filter(f => f.name === 'Overwrite Removed').map(f => f.value)
+  assert.deepEqual(removedFields, ['For: member <@400>'])
+  assert.match(idOf(send.sent[0]), /User = 401/)
+})
+// A stale-copy delete entry does not count as a role removal's own exact entry when the wait is cut short.
+test('cut short: a removed role overwrite whose only entry is a stale copy is not logged', async () => {
+  const { client, guild } = setup([rawChannel({ permission_overwrites: [{ id: '500', type: 0, allow: stale, deny: '0' }] })])
+  const { old, updated } = client.actions.ChannelUpdate.handle(rawChannel({ permission_overwrites: [] }))
+  fakeAudit(guild, () => [removalOf(T0 - 100, '401', migrated)], [T0 + 10, T0 + 3010])
+  const send = recorder()
+  await load('channelUpdate').createHandler({ client: clientFor(client), ...deps(send, { now: () => T0, wait: cutShort }) })(old, updated)
+  assert.equal(send.sent.length, 0)
+})

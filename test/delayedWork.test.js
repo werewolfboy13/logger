@@ -48,6 +48,23 @@ test('after finish(), a new wait does not wait', async () => {
   assert.equal(done, true, 'resolved at once, as cut short')
 })
 
+test('finish() also waits for work tracked while it is already waiting', async () => {
+  const delayed = createDelayedWork()
+  const order = []
+  delayed.track((async () => {
+    await delayed.wait(60000)
+    order.push('first')
+    delayed.track((async () => {
+      await tick()
+      order.push('second')
+    })())
+  })())
+  await delayed.finish()
+  order.push('finished')
+  assert.deepEqual(order, ['first', 'second', 'finished'])
+  assert.equal(delayed.running(), 0)
+})
+
 // The bot's ban and invite-delete handlers use the shared delayed work, which shutdown finishes.
 const src = relative => require.resolve(path.join(__dirname, '..', 'src', relative))
 function stub (relative, exports) {
