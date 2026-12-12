@@ -43,7 +43,10 @@ function createComponentWaiter () {
       entry.timer.unref?.()
       for (const id of ids) {
         const previous = pending.get(id)
-        if (previous) removeEntry(previous)
+        if (previous) {
+          removeEntry(previous)
+          previous.reject(new Error('Component waiter replaced.'))
+        }
         pending.set(id, entry)
       }
     })
@@ -124,8 +127,13 @@ function createHandler ({
         await safeEphemeralReply(interaction, 'This command is only available to the bot owner.')
         return
       }
-      slashCommands = reloadCommands()
-      await safeEphemeralReply(interaction, 'Reloaded slash commands.')
+      try {
+        slashCommands = reloadCommands()
+        await safeEphemeralReply(interaction, 'Reloaded slash commands.')
+      } catch (e) {
+        logger.error('Failed to reload slash commands:', e)
+        await safeEphemeralReply(interaction, 'Failed to reload slash commands.')
+      }
       return
     }
 

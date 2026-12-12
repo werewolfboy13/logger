@@ -1,4 +1,4 @@
-const { ApplicationCommandOptionType, ChannelType, PermissionFlagsBits } = require('discord.js')
+const { ApplicationCommandOptionType, ChannelType, InteractionContextType, PermissionFlagsBits } = require('discord.js')
 
 const LOGGABLE_CHANNEL_TYPES = [ChannelType.GuildText, ChannelType.GuildVoice, ChannelType.GuildCategory]
 
@@ -105,8 +105,7 @@ const commands = [
   {
     name: 'reset',
     description: 'Wipes all saved Logger settings for this server (after confirmation)',
-    default_member_permissions: String(PermissionFlagsBits.ManageGuild),
-    dm_permission: false
+    default_member_permissions: String(PermissionFlagsBits.ManageGuild)
   },
   {
     name: 'invite',
@@ -189,7 +188,9 @@ const developerCommands = [
 
 function buildCommands ({ disableInviteCommands = false, includeDeveloper = false } = {}) {
   const base = disableInviteCommands ? commands.filter(c => c.name !== 'invite') : [...commands]
-  return includeDeveloper ? [...base, ...developerCommands] : base
+  // Global commands restrict execution to guilds via `contexts` (guild-scoped commands omit `contexts`).
+  if (includeDeveloper) return [...base, ...developerCommands]
+  return base.map(c => ({ ...c, contexts: [InteractionContextType.Guild] }))
 }
 
 module.exports = { commands, developerCommands, buildCommands }

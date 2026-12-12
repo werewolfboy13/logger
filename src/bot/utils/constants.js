@@ -84,7 +84,7 @@ exports.PRESET_EVENT_MAP = {
   member: ['guildMemberUpdate', 'guildMemberNickUpdate', 'guildMemberVerify', 'guildMemberBoostUpdate'],
   moderation: ['guildBanAdd', 'guildBanRemove', 'guildMemberKick'],
   joinlog: ['guildMemberAdd', 'guildMemberRemove'],
-  server: ['guildUpdate'],
+  server: ['guildUpdate', 'guildEmojisUpdate'],
   role: ['guildRoleUpdate', 'guildRoleCreate', 'guildRoleDelete'],
   channel: ['channelCreate', 'channelUpdate', 'channelDelete'],
   all: this.ALL_EVENTS

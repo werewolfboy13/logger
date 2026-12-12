@@ -9,15 +9,22 @@ const MIN_ARCHIVE = 5
 const MAX_ARCHIVE = 1000
 const PAGE_SIZE = 100
 
-async function fetchMessages (channel, amount) {
+async function fetchMessages (channel, amount, interactionId = null) {
   const collected = []
   let before
   while (collected.length < amount) {
-    const limit = Math.min(PAGE_SIZE, amount - collected.length)
+    const remaining = amount - collected.length
+    // Fetch one extra on the first page when skipping our own deferred thinking message so a
+    // request for N messages does not need a second round-trip for 1 remaining message.
+    const limit = Math.min(PAGE_SIZE, !before && interactionId ? remaining + 1 : remaining)
     const page = await channel.messages.fetch(before ? { limit, before } : { limit })
     const batch = [...page.values()]
     if (!batch.length) break
-    collected.push(...batch)
+    for (const msg of batch) {
+      if (interactionId && (msg.interactionMetadata?.id === interactionId || msg.interaction?.id === interactionId)) continue
+      collected.push(msg)
+      if (collected.length >= amount) break
+    }
     before = batch[batch.length - 1].id
     if (batch.length < limit) break
   }
@@ -26,7 +33,6 @@ async function fetchMessages (channel, amount) {
 
 function formatArchive (messages) {
   return messages
-    .filter(m => !m.applicationId)
     .map(m => {
       const embeds = m.embeds?.length ? `{"embeds": [${m.embeds.map(e => JSON.stringify(e))}]}` : ''
       const firstAttachment = m.attachments?.first?.() ?? (Array.isArray(m.attachments) ? m.attachments[0] : null)
@@ -76,17 +82,18 @@ module.exports = {
     }
 
     await interaction.deferReply()
-    const fetchedMessages = await fetchMessages(interaction.channel, amount)
-    const pasteString = formatArchive(fetchedMessages)
+    const fetchedMessages = await fetchMessages(interaction.channel, amount, interaction.id)
+    const archivable = fetchedMessages.filter(m => !m.applicationId)
+    const pasteString = formatArchive(archivable)
     const paste = pasteConfig(env)
 
-    if (paste.endpoint) {
+    if (paste.endpoint && paste.baseUrl) {
       try {
         const url = await uploadPaste(paste, pasteString || 'No messages were able to be archived', http)
         await interaction.editReply({
           embeds: [{
             title: 'Success',
-            description: `Archived ${fetchedMessages.length} messages: ${url}`,
+            description: `Archived ${archivable.length} messages: ${url}`,
             thumbnail: { url: avatarOf(interaction.user, 64) },
             color: EMBED_COLORS.GREEN,
             footer: getEmbedFooter(client.user),
@@ -112,7 +119,7 @@ module.exports = {
     await interaction.editReply({
       embeds: [{
         title: 'Success',
-        description: `Archived ${fetchedMessages.length} messages`,
+        description: `Archived ${archivable.length} messages`,
         thumbnail: { url: avatarOf(interaction.user, 64) },
         color: EMBED_COLORS.GREEN,
         footer: getEmbedFooter(client.user),

@@ -354,6 +354,19 @@ test('a server mute logs the state at the event, though the cached state changed
   assert.equal(send.sent[0].embeds[0].description, '**nameu1 (OldNick)** had their voice state updated.')
 })
 
+test('a server mute works when called directly with snapshot = null', async () => {
+  const send = recorder()
+  const guild = guildWith()
+  const member = memberOf(user('u1'))
+  await load('voiceStateUpdate').createHandler({ client: clientWith(settingsWith()), send, findEntry: entries(muteEntry('mute', true)) })(
+    state(guild, member, { channelId: 'v1' }),
+    state(guild, member, { channelId: 'v1', serverMute: true }),
+    null
+  )
+  assert.equal(send.sent.length, 1)
+  assert.equal(fieldsOf(send.sent[0]).Action, 'now mute')
+})
+
 // emojis
 
 const emojiOf = (guild, extra = {}) => ({ id: 'e1', name: 'blob', managed: false, animated: false, guild, ...extra })

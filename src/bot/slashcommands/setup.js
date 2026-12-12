@@ -24,7 +24,7 @@ const PRESET_OPTIONS = [
   { label: 'Member Update Events', description: 'Member role added/removed, nickname changed, boosted server, timed out', value: 'member' },
   { label: 'Moderation Events', description: 'Member banned/unbanned or kicked', value: 'moderation' },
   { label: 'Joinlog Events', description: '(Requires manage server & manage channels to be accurate) member join/leave', value: 'joinlog' },
-  { label: 'Server Events', description: 'Server settings update (name, moderation level, ...)', value: 'server' },
+  { label: 'Server Events', description: 'Server settings and emoji updates (name, moderation level, emojis, ...)', value: 'server' },
   { label: 'Role Events', description: 'Role created/deleted/updated (name, permissions)', value: 'role' },
   { label: 'Voice Events', description: 'Voice channel join/leave/switch, server muted/deafened', value: 'voice' }
 ]
@@ -69,13 +69,11 @@ function presetMenuComponents (settings, channelId, customId) {
       custom_id: customId,
       max_values: PRESET_OPTIONS.length,
       min_values: 0,
-      options: PRESET_OPTIONS.map(opt => {
-        const events = opt.value === 'all' ? ALL_EVENTS : PRESET_EVENT_MAP[opt.value]
-        return {
-          ...opt,
-          default: events.every(e => isActiveHere(settings, e, channelId))
-        }
-      })
+      options: PRESET_OPTIONS.map(opt => ({
+        ...opt,
+        // Keep ALL unchecked so unchecking any single preset is not overridden by ALL staying selected.
+        default: opt.value !== 'all' && PRESET_EVENT_MAP[opt.value].every(e => isActiveHere(settings, e, channelId))
+      }))
     }]
   }]
 }
@@ -90,9 +88,8 @@ function individualMenuComponents (settings, channelId, customId) {
       min_values: 0,
       options: INDIVIDUAL_OPTIONS.map(opt => ({
         ...opt,
-        default: opt.value === 'all'
-          ? ALL_EVENTS.every(e => isActiveHere(settings, e, channelId))
-          : isActiveHere(settings, opt.value, channelId)
+        // Keep ALL unchecked so unchecking any single event is not overridden by ALL staying selected.
+        default: opt.value !== 'all' && isActiveHere(settings, opt.value, channelId)
       }))
     }]
   }]
@@ -156,10 +153,14 @@ async function runInteractiveSetup ({ interaction, mode, ctx }) {
     thumbnail: { url: avatarOf(interaction.user, 64) }
   }
 
+  let activeInteraction = interaction
   let first = true
   while (true) {
     const settings = client.guildSettingsCache[interaction.guildId]
-    if (!settings) return
+    if (!settings) {
+      if (!first) await activeInteraction.editReply({ components: [] }).catch(() => {})
+      return
+    }
     const payload = {
       embeds: [setupEmbed],
       components: buildComponents(settings)
@@ -168,26 +169,38 @@ async function runInteractiveSetup ({ interaction, mode, ctx }) {
       await interaction.reply({ ...payload, flags: MessageFlags.Ephemeral })
       first = false
     } else {
-      await interaction.editReply(payload)
+      await activeInteraction.editReply(payload)
     }
 
     let selected
     try {
       selected = await awaitComponent(customId, interaction.user.id, timeoutMs)
     } catch (_) {
-      await interaction.editReply({ components: [] }).catch(() => {})
+      await activeInteraction.editReply({ components: [] }).catch(() => {})
       return
     }
 
     await selected.deferUpdate()
-    const guildEvents = settings.getEventLogRaw()
+    activeInteraction = typeof selected.editReply === 'function' ? selected : interaction
+
+    // Re-read settings after waiting so changes made in another channel while this menu was open
+    // are never overwritten by a stale pre-wait snapshot.
+    const freshSettings = client.guildSettingsCache[interaction.guildId]
+    if (!freshSettings) {
+      await activeInteraction.editReply({ components: [] }).catch(() => {})
+      return
+    }
+    const guildEvents = freshSettings.getEventLogRaw()
     const { eventsToLog, eventsToRemove } = compute(selected.values ?? [], guildEvents, interaction.channelId)
 
     if (eventsToLog.length > 0) {
-      const missing = missingPerms(interaction.channel, client.user.id, SETUP_BOT_PERMS, interaction.appPermissions)
-      if (!missing) return
+      const missing = missingPerms(interaction.channel, client.user.id, SETUP_BOT_PERMS, selected.appPermissions ?? interaction.appPermissions)
+      if (!missing) {
+        await activeInteraction.editReply({ components: [] }).catch(() => {})
+        return
+      }
       if (missing.length > 0) {
-        await interaction.editReply({
+        await activeInteraction.editReply({
           embeds: [{
             thumbnail: { url: avatarOf(client.user, 64) },
             description: `I cannot update logging settings here: I need the following permissions in this channel: ${missing.map(p => `**${p}**`).join(', ')}. Have questions? See \`/help guide: Usage\`.`,
@@ -206,7 +219,7 @@ async function runInteractiveSetup ({ interaction, mode, ctx }) {
       if (eventsToRemove.length > 0) await saveEvents(interaction.guildId, '', eventsToRemove)
     } catch (e) {
       logger?.error?.('Setup failure to update guild settings for guild', interaction.guildId, e)
-      await interaction.editReply({
+      await activeInteraction.editReply({
         embeds: [{
           title: 'Error',
           description: 'Failed to save your logging settings. Please try again.',

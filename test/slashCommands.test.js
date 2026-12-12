@@ -186,8 +186,10 @@ test('slashcommandconstants defines valid Discord command payloads without eris'
   }
   const withoutInvite = buildCommands({ disableInviteCommands: true })
   assert.ok(!withoutInvite.some(c => c.name === 'invite'))
+  assert.ok(withoutInvite.every(c => Array.isArray(c.contexts) && c.contexts.length === 1), 'global commands set guild-only contexts')
   const withDev = buildCommands({ includeDeveloper: true })
   assert.equal(withDev.length, commands.length + developerCommands.length)
+  assert.ok(withDev.every(c => !('contexts' in c) && !('dm_permission' in c)), 'guild commands omit global contexts and deprecated dm_permission')
 })
 
 test('registerSlashCommands puts global vs guild commands to the right Discord routes', async () => {
@@ -309,6 +311,23 @@ test('interactionCreate enforces guild-only, creator list, noThread, userPerms, 
     assert.equal(noBot.replies[0].embeds[0].title, 'Bot Missing Permissions')
   }
 
+  // reloadinteractions catches reload errors cleanly with an ephemeral error reply
+  {
+    const reloadLogger = fakeLogger()
+    const failReload = interactionCreate.createHandler({
+      client,
+      logger: reloadLogger,
+      env: { CREATOR_IDS: 'c1' },
+      commands: cmds,
+      reloadCommands: () => { throw new Error('syntax error') }
+    })
+    const { interaction, replies } = makeCommandInteraction({ commandName: 'reloadinteractions', user: makeUser('c1') })
+    await failReload(interaction)
+    assert.equal(reloadLogger.calls.error.length, 1)
+    assert.equal(replies[0].flags, MessageFlags.Ephemeral)
+    assert.match(replies[0].content, /Failed to reload/)
+  }
+
   // Uncaught command error logs and sends ephemeral fallback
   {
     const { interaction, replies } = makeCommandInteraction({ commandName: 'boom' })
@@ -347,6 +366,14 @@ test('component waiter locks to user, cleans up sibling IDs, and replies on expi
 
   // Timeout cleans up and rejects
   await assert.rejects(waiter.awaitComponent('timeout-1', 'u1', 15), /did not receive a response/)
+  assert.equal(waiter.size(), 0)
+
+  // Colliding customId rejects the previous waiter cleanly
+  const first = waiter.awaitComponent('dup-1', 'u1', 5000)
+  const second = waiter.awaitComponent('dup-1', 'u1', 5000)
+  await assert.rejects(first, /replaced/)
+  waiter.clearPending()
+  await assert.rejects(second, /cleared/)
   assert.equal(waiter.size(), 0)
 })
 
@@ -474,12 +501,14 @@ test('/serverinfo formats guild info, handles 0 emojis and splits large emoji li
   const serverinfo = require('../src/bot/slashcommands/serverinfo')
   const client = makeClient()
 
-  // 0 emojis
+  // 0 emojis + null premiumSubscriptionCount renders Unavailable, not **null**
   const empty = makeCommandInteraction({ commandName: 'serverinfo' })
+  empty.interaction.guild.premiumSubscriptionCount = null
   empty.interaction.guild.fetchOwner = async () => ({ user: makeUser('owner1') })
   await serverinfo.func(empty.interaction, { client })
   assert.equal(empty.replies.length, 1)
   assert.equal(empty.replies[0].embeds[0].fields.at(-1).value, 'None')
+  assert.equal(empty.replies[0].embeds[0].fields.find(f => f.name === 'Boost Count').value, '**Unavailable**')
   assert.match(empty.replies[0].embeds[0].fields[2].value, /userowner1/)
 
   // Many emojis -> triggers followUp
@@ -598,6 +627,41 @@ test('/archive returns early on invalid amount, paginates >100 messages, and sup
   })
   assert.equal(posted.length, 1)
   assert.match(pasteRun.edits[0].embeds[0].description, /https:\/\/paste\.test\/abc123\.txt/)
+
+  // Paste endpoint without PASTE_BASE_URL falls back to attachment instead of emitting a broken relative URL
+  const missingBase = makeCommandInteraction({
+    commandName: 'archive',
+    options: { amount: 5 },
+    channel: { id: 'c1', messages: { fetch: async () => new Map([['1', makeMsg(0)]]) } }
+  })
+  await archive.func(missingBase.interaction, {
+    client,
+    http: fakeHttp,
+    env: { PASTE_CREATE_ENDPOINT: 'https://paste.test/documents', PASTE_BASE_URL: '' }
+  })
+  assert.equal(posted.length, 1, 'did not upload when PASTE_BASE_URL is missing')
+  assert.equal(missingBase.edits[0].files[0].name, 'archive.txt')
+
+  // Skips the command's own deferred "thinking..." message and reports the real archived count
+  const thinkingRun = makeCommandInteraction({
+    commandName: 'archive',
+    options: { amount: 5 },
+    channel: {
+      id: 'c1',
+      messages: {
+        fetch: async () => {
+          const map = new Map()
+          map.set('thinking', { id: 'thinking', author: client.user, createdTimestamp: Date.now(), content: '', embeds: [], attachments: { first: () => null }, applicationId: 'bot', interactionMetadata: { id: 'int-99' } })
+          for (let i = 0; i < 5; i++) map.set(String(100 - i), makeMsg(i))
+          return map
+        }
+      }
+    }
+  })
+  thinkingRun.interaction.id = 'int-99'
+  await archive.func(thinkingRun.interaction, { client, env: {} })
+  assert.equal(thinkingRun.edits[0].embeds[0].description, 'Archived 5 messages')
+  assert.equal(thinkingRun.edits[0].files[0].attachment.toString('utf8').split('\r\n').length, 5)
 })
 
 test('/setup via_presets handles ALL without removing events, loops cleanly, and removes menu on timeout', async () => {
@@ -637,6 +701,49 @@ test('/setup via_presets handles ALL without removing events, loops cleanly, and
   assert.equal(replies[0].components[0].components[0].type, ComponentType.StringSelect)
   assert.deepEqual(saved, [['g1', 'c1', ['channelCreate', 'channelUpdate', 'channelDelete']]])
   assert.deepEqual(edits.at(-1), { components: [] })
+})
+
+test('/setup ALL option is never pre-selected, clearing all presets clears guildEmojisUpdate, and stale cache does not clobber another channel', async () => {
+  const setup = require('../src/bot/slashcommands/setup')
+  const { ALL_EVENTS } = require('../src/bot/utils/constants')
+
+  // All 24 events active in c1: ALL option must have default:false so unchecking one preset works.
+  const allInC1 = Object.fromEntries(ALL_EVENTS.map(e => [e, 'c1']))
+  const client = makeClient()
+  client.guildSettingsCache.g1 = makeSettings({ event_logs: allInC1 })
+
+  // Clearing all presets (values: []) removes ALL 24 events including guildEmojisUpdate.
+  const cleared = setup.computePresetChanges([], allInC1, 'c1')
+  assert.equal(cleared.eventsToRemove.length, ALL_EVENTS.length)
+  assert.ok(cleared.eventsToRemove.includes('guildEmojisUpdate'))
+
+  // Interactive check: menu opens with all 24 in c1, ALL option is NOT default:true,
+  // and while menu is open messageDelete is moved to c2 in guildSettingsCache.
+  // Submitting values: [] must NOT include messageDelete in eventsToRemove!
+  const saved = []
+  let calls = 0
+  const { interaction, replies } = makeCommandInteraction({ commandName: 'setup', options: { _subcommand: 'via_presets' } })
+  const comp = makeComponentInteraction({ customId: 'x', values: [] })
+  comp.interaction.editReply = async payload => { comp.updates.push(payload) }
+  await setup.func(interaction, {
+    client,
+    setEventsLogId: async (g, c, evs) => { saved.push([g, c, evs]) },
+    awaitComponent: async () => {
+      calls++
+      if (calls === 1) {
+        // Another admin moves messageDelete to c2 while this menu is open (replacing GuildSettings instance).
+        client.guildSettingsCache.g1 = makeSettings({ event_logs: { ...allInC1, messageDelete: 'c2' } })
+        return comp.interaction
+      }
+      throw new Error('timeout')
+    }
+  })
+  const allOption = replies[0].components[0].components[0].options.find(o => o.value === 'all')
+  assert.equal(allOption.default, false, 'ALL option must not be pre-selected')
+  assert.equal(saved.length, 1)
+  assert.equal(saved[0][1], '')
+  assert.ok(!saved[0][2].includes('messageDelete'), 'stale snapshot must not clear an event moved to c2')
+  assert.ok(saved[0][2].includes('guildEmojisUpdate'), 'clearing all presets removes guildEmojisUpdate too')
 })
 
 test('/setup list shows configured channels and notes disabled events', async () => {
@@ -719,7 +826,7 @@ test('/status reports uptime, servers, shards, memory and Node version ephemeral
   assert.match(fields.Memory, /100\.0 MB/)
 })
 
-test('/setcmds delegates to registerSlashCommands for guild and global scopes', async () => {
+test('/setcmds defers ephemerally, delegates to registerSlashCommands, and truncates long errors', async () => {
   const setcmds = require('../src/bot/slashcommands/setcmds')
   const client = makeClient()
   const calls = []
@@ -727,12 +834,26 @@ test('/setcmds delegates to registerSlashCommands for guild and global scopes', 
   await setcmds.func(ok.interaction, {
     client,
     env: { DISABLE_INVITE_COMMANDS: 'true' },
-    registerSlashCommands: async opts => { calls.push(opts); return 14 }
+    registerSlashCommands: async opts => {
+      assert.equal(ok.deferrals.length, 1, 'defers before REST call')
+      calls.push(opts)
+      return 14
+    }
   })
   assert.equal(calls[0].scope, 'guild')
   assert.equal(calls[0].guildId, 'g1')
   assert.equal(calls[0].disableInviteCommands, true)
-  assert.match(ok.replies[0].content, /Guild set 14/)
+  assert.match(ok.edits[0].content, /Guild set 14/)
+
+  const fail = makeCommandInteraction({ commandName: 'setcmds', options: { scope: 'global' } })
+  await setcmds.func(fail.interaction, {
+    client,
+    logger: fakeLogger(),
+    registerSlashCommands: async () => { throw new Error('x'.repeat(2500)) }
+  })
+  assert.equal(fail.deferrals.length, 1)
+  assert.equal(fail.replies.length, 0, 'uses editReply, never a second reply()')
+  assert.ok(fail.edits[0].content.length <= 2000)
 
   const bad = makeCommandInteraction({ commandName: 'setcmds', options: { scope: 'other' } })
   await setcmds.func(bad.interaction, { client })

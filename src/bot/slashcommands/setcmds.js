@@ -1,5 +1,6 @@
 const { MessageFlags } = require('discord.js')
 const { registerSlashCommands } = require('../utils/registerCommands')
+const { truncate } = require('../utils/messageText')
 
 module.exports = {
   name: 'setcmds',
@@ -19,6 +20,8 @@ module.exports = {
       return
     }
 
+    // Global command overwrites can take >3 s on Discord REST; defer first so the token stays valid.
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral })
     try {
       const count = await register({
         rest: client.rest,
@@ -30,12 +33,11 @@ module.exports = {
       const label = scope === 'guild' ? 'Guild' : 'Globally'
       const msg = `${label} set ${count} slash command(s) successfully.`
       logger?.info?.(msg)
-      await interaction.reply({ content: msg, flags: MessageFlags.Ephemeral })
+      await interaction.editReply({ content: msg })
     } catch (e) {
       logger?.error?.('Error setting slash commands', e)
-      await interaction.reply({
-        content: `Error setting slash commands:\n${e?.message ?? e}`,
-        flags: MessageFlags.Ephemeral
+      await interaction.editReply({
+        content: `Error setting slash commands:\n${truncate(String(e?.message ?? e), 1900)}`
       })
     }
   }

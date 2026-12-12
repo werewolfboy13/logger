@@ -48,7 +48,7 @@ module.exports = {
         value: `**${guild.channels.cache.size}** total\n**${textCount}** text\n**${voiceCount}** voice\n**${categoryCount}** categories`
       }, {
         name: 'Boost Count',
-        value: `**${guild.premiumSubscriptionCount >= 0 ? guild.premiumSubscriptionCount : 'Unavailable'}**`
+        value: `**${typeof guild.premiumSubscriptionCount === 'number' && guild.premiumSubscriptionCount >= 0 ? guild.premiumSubscriptionCount : 'Unavailable'}**`
       }, {
         name: 'Role Count',
         value: `${guild.roles.cache.size}`
