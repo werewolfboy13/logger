@@ -30,6 +30,7 @@ function createBatcher ({
   let bufferedAttachmentBytes = 0
   const inFlight = new Map() // running write -> its rows
   const inFlightAttachments = new Map() // running write -> Map<messageId, attachments[]>
+  const attaching = new Set() // active attachImages() calls, awaited by flush() before shutdown
   let pausedUntil = 0
   const forgotten = new Map() // message id -> remembered until
 
@@ -183,9 +184,15 @@ function createBatcher ({
       flushing = (async () => {
         try {
           await Promise.allSettled([...inFlight.keys()])
-          // Messages that arrive while a write runs are written by the next pass.
-          while (batch.length > 0) {
-            await submitBatch()
+          // Drain both buffered message rows and any in-flight attachImages() calls so shutdown
+          // never closes Postgres while an attachment insert is still running.
+          while (batch.length > 0 || attaching.size > 0) {
+            while (batch.length > 0) {
+              await submitBatch()
+            }
+            if (attaching.size > 0) {
+              await Promise.allSettled([...attaching])
+            }
           }
         } finally {
           flushing = null
@@ -243,29 +250,45 @@ function createBatcher ({
   // Attaches downloaded encrypted images to a message that was already buffered by addItem().
   // - If the message was deleted meanwhile (forgotten): dropped immediately.
   // - If still buffered in memory: stored in pendingAttachments for the next transactional flush.
-  // - If already flushed (or in flight to Postgres): waits for in-flight write, re-checks forgotten,
-  //   then inserts into message_attachments (WHERE EXISTS guards against concurrent delete).
-  async function attachImages (messageID, attachments) {
-    if (!attachments?.length || isForgotten(messageID)) return
-    if (isBuffered(messageID)) {
-      setPendingAttachments(messageID, attachments)
-      return
-    }
-    const status = await settled(messageID)
-    if (status === 'forgotten') return
-    if (status === 'buffered') {
-      setPendingAttachments(messageID, attachments)
-      return
-    }
-    for (let idx = 0; idx < attachments.length; idx++) {
-      if (isForgotten(messageID)) return
-      const att = attachments[idx]
-      try {
-        await pool.query(INSERT_ATTACHMENT_SQL, [messageID, idx, att.filename, att.contentType, att.data])
-      } catch (e) {
-        logger.warn(`Saving image attachment for message ${messageID} failed: ${e?.message ?? e}`)
+  // - If in flight or already flushed: waits for any in-flight write in a loop (so a concurrent
+  //   flush() splicing the row into a fresh write cannot leave orphaned pendingAttachments), then
+  //   inserts into message_attachments (WHERE EXISTS guards against concurrent delete).
+  function attachImages (messageID, attachments) {
+    if (!attachments?.length || isForgotten(messageID)) return Promise.resolve()
+    const run = (async () => {
+      while (true) {
+        if (isForgotten(messageID)) return
+        if (isBuffered(messageID)) {
+          setPendingAttachments(messageID, attachments)
+          return
+        }
+        const status = await settled(messageID)
+        if (status === 'forgotten' || isForgotten(messageID)) return
+        if (isBuffered(messageID)) {
+          setPendingAttachments(messageID, attachments)
+          return
+        }
+        if (status === 'buffered') {
+          // Another flush() moved the row out of batch into a new in-flight write before our
+          // continuation resumed; loop and wait for that write too.
+          continue
+        }
+        break
       }
-    }
+      for (let idx = 0; idx < attachments.length; idx++) {
+        if (isForgotten(messageID)) return
+        const att = attachments[idx]
+        try {
+          await pool.query(INSERT_ATTACHMENT_SQL, [messageID, idx, att.filename, att.contentType, att.data])
+        } catch (e) {
+          logger.warn(`Saving image attachment for message ${messageID} failed: ${e?.message ?? e}`)
+        }
+      }
+    })()
+    attaching.add(run)
+    const done = () => attaching.delete(run)
+    run.then(done, done)
+    return run
   }
 
   // Changes a message's text in memory. content: already in stored form (messageText.storedContent).

@@ -91,7 +91,7 @@ async function readBoundedBuffer (res, maxBytes) {
 // oversized files, and non-Discord URLs are skipped cleanly.
 async function downloadImageAttachments (message, {
   maxBytes,
-  maxTotalBytes = Math.min(maxBytes, DEFAULT_MAX_TOTAL_BYTES),
+  maxTotalBytes = Math.max(maxBytes, DEFAULT_MAX_TOTAL_BYTES),
   encrypt,
   fetchFn = globalThis.fetch,
   logger = console,
@@ -100,9 +100,10 @@ async function downloadImageAttachments (message, {
   const rawList = [...(message.attachments?.values?.() ?? [])]
   if (!rawList.length) return []
 
+  const perFileMax = Math.min(maxBytes, maxTotalBytes)
   const candidates = rawList
     .slice(0, MAX_ATTACHMENTS_PER_MESSAGE)
-    .filter(att => isImageAttachment(att) && isAllowedCdnUrl(att.url) && (typeof att.size !== 'number' || att.size <= maxBytes))
+    .filter(att => isImageAttachment(att) && isAllowedCdnUrl(att.url) && (typeof att.size !== 'number' || att.size <= perFileMax))
   if (!candidates.length) return []
 
   const downloaded = await Promise.all(candidates.map(async att => {
@@ -115,7 +116,7 @@ async function downloadImageAttachments (message, {
         await res?.body?.cancel?.().catch(() => {})
         return null
       }
-      const buf = await readBoundedBuffer(res, maxBytes)
+      const buf = await readBoundedBuffer(res, perFileMax)
       if (!buf || !buf.length) return null
       return {
         rawName: sanitizeFilename(att.name ?? att.filename),

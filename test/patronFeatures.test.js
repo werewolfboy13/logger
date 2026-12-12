@@ -813,3 +813,119 @@ test('storedMessages does not decrypt buffered attachments when includeAttachmen
   await store.take(['m2'], async () => false, { includeAttachments: true })
   assert.equal(decrypts, 0)
 })
+
+test('attachImages handles buffered, post-flush, failed-write flush race, and shutdown flush drain cleanly', async () => {
+  const aes = { encrypt: v => v, decrypt: v => v }
+
+  // 1. Microtask race: size=1 triggers W1; attachImages waits on W1 while flush() also waits on W1.
+  //    W1 fails transiently -> flush() immediately retries W2; attachImages must NOT orphan attachments
+  //    in pendingAttachments and must write them to Postgres cleanly.
+  let writeAttempts = 0
+  let rejectW1
+  const attInserts = []
+  const racePool = {
+    getPostgresClient: async () => ({
+      query: async sql => {
+        if (/INSERT INTO messages/.test(sql)) {
+          writeAttempts++
+          if (writeAttempts === 1) {
+            await new Promise((resolve, reject) => { rejectW1 = () => reject(new Error('transient')) })
+          }
+        }
+      },
+      release () {}
+    }),
+    query: async (sql, params) => {
+      if (sql === INSERT_ATTACHMENT_SQL) attInserts.push(params)
+    }
+  }
+  const raceBatcher = createBatcher({ pool: racePool, aes, size: '1', logger: fakeLogger() })
+  const adding = raceBatcher.addItem(['m-race', 'u1', 'txt', '', new Date().toISOString()])
+  await new Promise(resolve => setImmediate(resolve))
+  const attaching = raceBatcher.attachImages('m-race', [{ filename: 'a.png', contentType: 'image/png', data: Buffer.alloc(123, 7) }])
+  const flushing = raceBatcher.flush()
+  rejectW1()
+  await Promise.all([adding, attaching, flushing])
+  assert.equal(raceBatcher.size(), 0)
+  assert.equal(raceBatcher.attachmentBytes(), 0, 'no orphaned pendingAttachments bytes')
+  assert.equal(attInserts.length, 1, 'attachment was written after W2 saved the message')
+
+  // 2. Active attachImages() writes are awaited by flush() before shutdown closes Postgres.
+  let releaseAtt1
+  let poolClosed = false
+  let attWrites = 0
+  const shutdownPool = {
+    getPostgresClient: async () => ({ query: async () => {}, release () {} }),
+    query: async sql => {
+      if (poolClosed) throw new Error('Cannot use a pool after calling end on the pool')
+      if (sql === INSERT_ATTACHMENT_SQL) {
+        attWrites++
+        if (attWrites === 1) await new Promise(resolve => { releaseAtt1 = resolve })
+      }
+    }
+  }
+  const sdBatcher = createBatcher({ pool: shutdownPool, aes, size: '10', logger: fakeLogger() })
+  await sdBatcher.addItem(['m-sd', 'u1', 'txt', '', new Date().toISOString()])
+  await sdBatcher.flush()
+  const attPromise = sdBatcher.attachImages('m-sd', [
+    { filename: '1.png', contentType: 'image/png', data: Buffer.from([1]) },
+    { filename: '2.png', contentType: 'image/png', data: Buffer.from([2]) }
+  ])
+  await new Promise(resolve => setImmediate(resolve))
+  let flushDone = false
+  const sdFlush = sdBatcher.flush().then(() => { flushDone = true; poolClosed = true })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(flushDone, false, 'flush() waits for active attachImages() writes')
+  releaseAtt1()
+  await Promise.all([attPromise, sdFlush])
+  assert.equal(attWrites, 2)
+  assert.equal(flushDone, true)
+
+  // 3. Buffered path: attachImages attaches to a still-buffered row so the next flush writes them in one tx.
+  const txQueries = []
+  const bufPool = {
+    getPostgresClient: async () => ({ query: async (sql, p) => txQueries.push({ sql, p }), release () {} }),
+    query: async () => { throw new Error('should not use pool.query when buffered') }
+  }
+  const bufBatcher = createBatcher({ pool: bufPool, aes, size: '10', logger: fakeLogger() })
+  await bufBatcher.addItem(['m-buf', 'u1', 'txt', '', new Date().toISOString()])
+  await bufBatcher.attachImages('m-buf', [{ filename: 'b.png', contentType: 'image/png', data: Buffer.from([9]) }])
+  assert.equal(bufBatcher.attachmentBytes(), 1)
+  await bufBatcher.flush()
+  assert.equal(txQueries[0].sql, 'BEGIN')
+  assert.equal(txQueries[2].sql, INSERT_ATTACHMENT_SQL)
+  assert.equal(txQueries[3].sql, 'COMMIT')
+})
+
+test('downloadImageAttachments respects default maxTotalBytes for both >9 MB and <9 MB maxBytes', async () => {
+  const MB = 1024 * 1024
+  // maxBytes = 12 MB: single 10 MB image fits (not downloaded and discarded)
+  const tenMb = Buffer.alloc(10 * MB, 1)
+  const big = await downloadImageAttachments({
+    id: 'm-big',
+    attachments: new Map([['a1', { url: 'https://cdn.discordapp.com/big.png', name: 'big.png', contentType: 'image/png', size: tenMb.length }]])
+  }, {
+    maxBytes: 12 * MB,
+    encrypt: b => b,
+    fetchFn: async () => ({ ok: true, arrayBuffer: async () => tenMb }),
+    logger: fakeLogger()
+  })
+  assert.equal(big.length, 1)
+  assert.equal(big[0].data.length, tenMb.length)
+
+  // maxBytes = 2 MB: two 1.5 MB images (3 MB total <= 9 MB default maxTotalBytes) BOTH fit
+  const oneHalf = Buffer.alloc(Math.floor(1.5 * MB), 2)
+  const pair = await downloadImageAttachments({
+    id: 'm-pair',
+    attachments: new Map([
+      ['a1', { url: 'https://cdn.discordapp.com/1.png', name: '1.png', contentType: 'image/png', size: oneHalf.length }],
+      ['a2', { url: 'https://cdn.discordapp.com/2.png', name: '2.png', contentType: 'image/png', size: oneHalf.length }]
+    ])
+  }, {
+    maxBytes: 2 * MB,
+    encrypt: b => b,
+    fetchFn: async () => ({ ok: true, arrayBuffer: async () => oneHalf }),
+    logger: fakeLogger()
+  })
+  assert.equal(pair.length, 2)
+})

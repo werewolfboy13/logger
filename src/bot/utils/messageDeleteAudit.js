@@ -72,7 +72,7 @@ function createDeleteAuditTracker ({ maxAgeMs = DEFAULT_MAX_AGE_MS, ttlMs = CACH
       for (const entry of entries) {
         if (String(entry.targetId ?? '') !== String(targetId)) continue
         if (String(channelIdOf(entry) ?? '') !== String(channelId)) continue
-        const count = Math.max(1, Number(entry.extra?.count ?? 1))
+        const count = Math.max(1, Number(entry.extra?.count) || 1)
         const prev = cache.get(entry.id)
         if (prev) {
           if (count > prev.count) {

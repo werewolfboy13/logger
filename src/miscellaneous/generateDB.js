@@ -18,7 +18,7 @@ function poolConfig (env) {
 async function ensureTables (pool) {
   await pool.query('CREATE TABLE IF NOT EXISTS messages ( id TEXT PRIMARY KEY, author_id TEXT NOT NULL, content TEXT, attachment_b64 TEXT, ts TIMESTAMPTZ )')
   await pool.query('CREATE INDEX IF NOT EXISTS messages_ts_idx ON messages (ts)')
-  await pool.query('CREATE TABLE IF NOT EXISTS message_attachments ( id SERIAL PRIMARY KEY, message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE, att_index SMALLINT NOT NULL DEFAULT 0, filename TEXT NOT NULL, content_type TEXT NOT NULL, data BYTEA NOT NULL, UNIQUE (message_id, att_index) )')
+  await pool.query('CREATE TABLE IF NOT EXISTS message_attachments ( id SERIAL PRIMARY KEY, message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE, att_index SMALLINT NOT NULL DEFAULT 0, filename TEXT NOT NULL, content_type TEXT NOT NULL, data BYTEA NOT NULL )')
   await pool.query('ALTER TABLE message_attachments ADD COLUMN IF NOT EXISTS att_index SMALLINT NOT NULL DEFAULT 0')
   await pool.query('CREATE UNIQUE INDEX IF NOT EXISTS message_attachments_msg_idx_uniq ON message_attachments (message_id, att_index)')
   await pool.query('CREATE TABLE IF NOT EXISTS guilds ( id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, ignored_channels TEXT[], disabled_events TEXT[], event_logs JSON, log_bots BOOL, custom_settings JSON )')

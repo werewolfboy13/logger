@@ -65,7 +65,7 @@ function createMessageStore ({ batcher, getMessageById, getMessagesByIds, getMes
       if (!ids.length) return Promise.resolve([])
       const buffered = new Map()
       const rawBufferedAttachments = new Map()
-      const mayNeedAttachments = includeAttachments !== false
+      const mayNeedAttachments = Boolean(includeAttachments)
       for (const id of ids) {
         try {
           const row = batcher.getMessage(id)

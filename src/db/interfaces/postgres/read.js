@@ -48,7 +48,7 @@ async function getMessagesByIds (messageIds) {
 }
 
 async function getMessageAttachments (messageID) {
-  const res = await pool.query('SELECT filename, content_type, data FROM message_attachments WHERE message_id=$1 ORDER BY id ASC', [messageID])
+  const res = await pool.query('SELECT filename, content_type, data FROM message_attachments WHERE message_id=$1 ORDER BY att_index ASC, id ASC', [messageID])
   return res.rows.map(row => ({
     name: row.filename,
     contentType: row.content_type,
