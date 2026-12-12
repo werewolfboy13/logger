@@ -1,4 +1,6 @@
 const { ChannelType } = require('discord.js')
+const { getAuthorField } = require('./embeds')
+const { formatUser } = require('./formatUser')
 
 // Works out what one discord.js voiceStateUpdate(oldState, newState) was, the way eris split it into
 // voiceChannelJoin, voiceChannelLeave, voiceChannelSwitch and voiceStateUpdate. Each of the four voice
@@ -29,7 +31,13 @@ function voiceChange (oldState, newState) {
   if (!member) return null
   const oldChannel = oldState.channelId ? channelOf(newState.guild, oldState.channelId) : null
   const channel = newState.channelId ? channelOf(newState.guild, newState.channelId) : null
-  const base = { guildId: newState.guild.id, userId: newState.id, member }
+  const base = {
+    guildId: newState.guild.id,
+    userId: newState.id,
+    member,
+    author: getAuthorField(member),
+    memberText: formatUser(member)
+  }
 
   // A voice state seen for the first time has null flags, so only a real change between two known
   // values counts.
@@ -50,7 +58,9 @@ function voiceChange (oldState, newState) {
 }
 
 function channelOf (guild, id) {
-  return guild.channels.cache.get(id) ?? null
+  const ch = guild.channels.cache.get(id)
+  if (!ch) return null
+  return { id: ch.id, name: ch.name, type: ch.type, parentId: ch.parentId ?? null, isThread: () => Boolean(ch.isThread?.()) }
 }
 
 function flipped (before, after) {

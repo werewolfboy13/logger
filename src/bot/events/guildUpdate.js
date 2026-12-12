@@ -105,10 +105,10 @@ const DISCORD_ONLY = new Set([
 // newGuild is discord.js's cached server, which it changes in place when the next update arrives, so
 // what is compared is copied first, before any wait.
 function createHandler ({ send, findEntry = findAuditEntry, wait = ms => new Promise(resolve => setTimeout(resolve, ms)), now = Date.now, logger }) {
-  return async (oldGuild, newGuild) => {
-    const state = stateOf(newGuild)
-    const was = stateOf(oldGuild)
-    const since = now()
+  return async (oldGuild, newGuild, snapshot) => {
+    const state = snapshot?.state ?? stateOf(newGuild)
+    const was = snapshot?.was ?? stateOf(oldGuild)
+    const since = snapshot?.since ?? now()
     // A setting counts as changed when what is compared differs: as shown (null and false both show
     // "Disabled"), or as it is (see asIs). The widget setting was not known when it was null (Discord
     // sent no widget_enabled before), so a change from null is not one by itself: the first update after
@@ -282,6 +282,7 @@ module.exports = {
   on: Events.GuildUpdate,
   guildId: (oldGuild, newGuild) => newGuild.id,
   settingsName: 'guildUpdate',
+  capture: (oldGuild, newGuild) => ({ state: stateOf(newGuild), was: stateOf(oldGuild), since: Date.now() }),
   createHandler,
   RETRY_MS,
   handle: (...args) => {

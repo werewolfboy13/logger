@@ -252,7 +252,8 @@ test('voice: ignored channels, checked as upstream did', async () => {
     [{ channelId: 'v1' }, {}, []], // leave an ignored channel
     [{ channelId: 'v2' }, { channelId: 'v1' }, []], // move into an ignored channel
     [{ channelId: 'v1' }, { channelId: 'v2' }, ['voiceChannelSwitch']], // move out of one: upstream checked only the new channel
-    [{ channelId: 'v1' }, { channelId: 'v1', serverMute: true }, []] // muted in an ignored channel
+    [{ channelId: 'v1' }, { channelId: 'v1', serverMute: true }, []], // muted in an ignored channel
+    [{ channelId: 'v2' }, { channelId: 'v1', serverMute: true }, []] // moved into an ignored channel and muted at once
   ]
   for (const [before, after, logged] of cases) {
     const { run, send, findEntry } = allVoice({ ignored: ['v1'] })
@@ -336,17 +337,21 @@ test('a server mute entry without the executor cached still names the perpetrato
 test('a server mute logs the state at the event, though the cached state changed during the audit fetch', async () => {
   const send = recorder()
   const guild = guildWith()
-  const member = memberOf(user('u1'))
+  const member = memberOf(user('u1'), 'OldNick')
   const newState = state(guild, member, { channelId: 'v1', serverMute: true })
   const find = async () => {
-    // the member is moved and unmuted while the fetch runs; discord.js patches the same object
+    // the member is moved, unmuted, renamed, and the channel renamed while the fetch runs
     newState.channelId = 'v2'
     newState.serverMute = false
+    member.nickname = 'NewNick'
+    guild.channels.cache.get('v1').name = 'Renamed'
     return muteEntry('mute', true)
   }
   await load('voiceStateUpdate').createHandler({ client: clientWith(settingsWith()), send, findEntry: find })(state(guild, member, { channelId: 'v1' }), newState)
   assert.equal(fieldsOf(send.sent[0]).Action, 'now mute')
   assert.equal(fieldsOf(send.sent[0])['Voice Channel'], '<#v1> (General)')
+  assert.equal(send.sent[0].embeds[0].author.name, 'nameu1 (OldNick)')
+  assert.equal(send.sent[0].embeds[0].description, '**nameu1 (OldNick)** had their voice state updated.')
 })
 
 // emojis

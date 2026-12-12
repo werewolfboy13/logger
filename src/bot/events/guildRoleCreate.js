@@ -18,13 +18,13 @@ const RETRY_MS = 3000
 //   but never sent it, and spotted bot roles by a member whose username was the role's name.
 // - The audit-log reason gets its own field. Upstream wrote it over the Type field.
 function createHandler ({ send, findEntry = findAuditEntry, wait = ms => new Promise(resolve => setTimeout(resolve, ms)), now = Date.now, logger }) {
-  return async role => {
+  return async (role, snapshot) => {
     const { guild } = role
-    const since = now()
+    const since = snapshot?.since ?? now()
     // discord.js changes the cached role in place on a later update (a rename during the lookup), so
     // what is shown is read now, before any wait.
-    const name = role.name
-    const isBotRole = Boolean(role.managed && role.tags?.botId)
+    const name = snapshot ? snapshot.name : role.name
+    const isBotRole = snapshot ? snapshot.isBotRole : Boolean(role.managed && role.tags?.botId)
     const look = () => findEntry(guild, { type: AuditLogEvent.RoleCreate, targetId: role.id, maxAgeMs: MAX_AGE_MS, since }, logger)
     let entry = await look()
     if (!entry) {
@@ -55,6 +55,7 @@ module.exports = {
   on: Events.GuildRoleCreate,
   guildId: role => role.guild.id,
   settingsName: 'guildRoleCreate',
+  capture: role => ({ name: role.name, isBotRole: Boolean(role.managed && role.tags?.botId), since: Date.now() }),
   createHandler,
   RETRY_MS,
   handle: (...args) => {

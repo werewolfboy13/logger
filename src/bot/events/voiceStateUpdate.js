@@ -1,8 +1,7 @@
 const { Events, AuditLogEvent } = require('discord.js')
 const { findAuditEntry } = require('../utils/auditLog')
 const { voiceChange, channelText } = require('../utils/voiceChange')
-const { getAuthorField, getEmbedFooter, idField } = require('../utils/embeds')
-const { formatUser } = require('../utils/formatUser')
+const { getEmbedFooter, idField } = require('../utils/embeds')
 const { isIgnoredChannel } = require('../utils/logSettings')
 
 // How old (from the event) the audit entry may be, as upstream allowed.
@@ -14,11 +13,11 @@ const MAX_AGE_MS = 3000
 // As upstream did, it is logged only when the audit log shows who did it: without an entry nothing is
 // logged.
 function createHandler ({ client, send, findEntry = findAuditEntry, now = Date.now, logger }) {
-  return async (oldState, newState) => {
-    const change = voiceChange(oldState, newState)
+  return async (oldState, newState, snapshot) => {
+    const change = snapshot !== undefined ? snapshot.change : voiceChange(oldState, newState)
     if (!change || (change.mute === null && change.deaf === null)) return
-    const since = now()
-    const { guildId, userId, member, channel, mute, deaf } = change
+    const since = snapshot?.since ?? now()
+    const { guildId, userId, author, memberText, channel, mute, deaf } = change
     if (isIgnoredChannel(client.guildSettingsCache[guildId], channel.id, channel)) return
 
     // Only an entry for the change seen here counts, not a nickname or timeout change moments before.
@@ -41,8 +40,8 @@ function createHandler ({ client, send, findEntry = findAuditEntry, now = Date.n
       guildID: guildId,
       eventName: 'voiceStateUpdate',
       embeds: [{
-        author: getAuthorField(member),
-        description: `**${formatUser(member)}** had their voice state updated.`,
+        author,
+        description: `**${memberText}** had their voice state updated.`,
         fields: [
           { name: 'Action', value: actions.join(', ') },
           { name: 'Voice Channel', value: channelText(channel) },
@@ -69,6 +68,7 @@ module.exports = {
   on: Events.VoiceStateUpdate,
   guildId: (oldState, newState) => newState.guild.id,
   settingsName: 'voiceStateUpdate',
+  capture: (oldState, newState) => ({ change: voiceChange(oldState, newState), since: Date.now() }),
   createHandler,
   MAX_AGE_MS,
   handle: (...args) => {

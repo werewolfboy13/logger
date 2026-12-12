@@ -77,10 +77,10 @@ const MISSING = { type: ChannelType.GuildText }
 // newChannel is discord.js's cached channel, which it changes in place when the next update arrives,
 // so what is compared is copied first, before any wait.
 function createHandler ({ client, send, findEntry = findAuditEntry, wait = ms => new Promise(resolve => setTimeout(resolve, ms)), now = Date.now, logger }) {
-  return async (oldChannel, newChannel) => {
-    const state = stateOf(newChannel)
-    const was = stateOf(oldChannel)
-    const since = now()
+  return async (oldChannel, newChannel, snapshot) => {
+    const state = snapshot?.state ?? stateOf(newChannel)
+    const was = snapshot?.was ?? stateOf(oldChannel)
+    const since = snapshot?.since ?? now()
     const { guild } = newChannel
     if (!guild) return
     const settings = client.guildSettingsCache[guild.id]
@@ -370,6 +370,7 @@ module.exports = {
   on: Events.ChannelUpdate,
   guildId: (oldChannel, newChannel) => newChannel.guild?.id,
   settingsName: 'channelUpdate',
+  capture: (oldChannel, newChannel) => ({ state: stateOf(newChannel), was: stateOf(oldChannel), since: Date.now() }),
   createHandler,
   RETRY_MS,
   handle: (...args) => {

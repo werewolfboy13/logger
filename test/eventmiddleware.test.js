@@ -180,3 +180,143 @@ test('a handler that throws is logged and does not crash the listener', async ()
   await emit(client, 'shardReady', 0)
   assert.equal(logger.calls.error.length, 1)
 })
+
+test('capture runs synchronously before cacheGuild awaits, freezing live mutable objects', async () => {
+  let releaseCache
+  const client = new EventEmitter()
+  client.user = { id: 'bot' }
+  client.guildSettingsCache = {}
+  const logChannel = { permissionsFor: () => new PermissionsBitField(ALL) }
+  client.channels = { cache: new Map([['log1', logChannel]]) }
+  client.guilds = { cache: new Map([['g1', { id: 'g1', available: true }]]) }
+  const cacheGuild = id => new Promise(resolve => {
+    releaseCache = () => {
+      client.guildSettingsCache[id] = settingsWith({ guildRoleUpdate: 'log1' })
+      resolve()
+    }
+  })
+  const register = createEventRegistrar({ client, cacheGuild, logger: fakeLogger() })
+  const seen = []
+  let captures = 0
+  register({
+    on: 'roleUpdate',
+    settingsName: 'guildRoleUpdate',
+    guildId: (o, n) => n.guild.id,
+    capture: (o, n) => { captures++; return { oldName: o.name, newName: n.name } },
+    handle: async (o, n, snap) => { seen.push({ live: n.name, snap }) }
+  })
+
+  const oldRole = { guild: { id: 'g1' }, name: 'Before' }
+  const liveRole = { guild: { id: 'g1' }, name: 'First' }
+  client.emit('roleUpdate', oldRole, liveRole)
+  // Mutated in place by a subsequent gateway update before cacheGuild resolves.
+  liveRole.name = 'Second'
+  releaseCache()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(captures, 1)
+  assert.deepEqual(seen, [{ live: 'Second', snap: { oldName: 'Before', newName: 'First' } }])
+})
+
+test('capture runs synchronously before confirmLogChannel awaits, and at most once when both await', async () => {
+  let releaseCache
+  let releaseConfirm
+  const client = new EventEmitter()
+  client.user = { id: 'bot' }
+  client.guildSettingsCache = {}
+  const logChannel = { permissionsFor: () => new PermissionsBitField(ALL) }
+  client.channels = { cache: new Map() }
+  client.guilds = { cache: new Map([['g1', { id: 'g1', available: true }]]) }
+  const cacheGuild = id => new Promise(resolve => {
+    releaseCache = () => {
+      client.guildSettingsCache[id] = settingsWith({ channelUpdate: 'log1' })
+      resolve()
+    }
+  })
+  const confirmLogChannel = () => new Promise(resolve => {
+    releaseConfirm = () => resolve(logChannel)
+  })
+  const register = createEventRegistrar({ client, cacheGuild, confirmLogChannel, logger: fakeLogger() })
+  const seen = []
+  let captures = 0
+  register({
+    on: 'channelUpdate',
+    settingsName: 'channelUpdate',
+    guildId: (o, n) => n.guild.id,
+    capture: (o, n) => { captures++; return { name: n.name } },
+    handle: async (o, n, snap) => { seen.push({ live: n.name, snap }) }
+  })
+
+  const live = { guild: { id: 'g1' }, name: 'Original' }
+  client.emit('channelUpdate', { guild: { id: 'g1' }, name: 'Old' }, live)
+  live.name = 'MutatedDuringCache'
+  releaseCache()
+  await new Promise(resolve => setImmediate(resolve))
+  live.name = 'MutatedDuringConfirm'
+  releaseConfirm()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(captures, 1)
+  assert.deepEqual(seen, [{ live: 'MutatedDuringConfirm', snap: { name: 'Original' } }])
+})
+
+test('capture is skipped when cached settings show the event is disabled', async () => {
+  const { client, register } = setup({ settings: settingsWith({ guildBanAdd: 'log1' }, ['guildBanAdd']) })
+  client.guildSettingsCache.g1 = settingsWith({ guildBanAdd: 'log1' }, ['guildBanAdd'])
+  let captures = 0
+  register(guildEvent([], { capture: () => { captures++; return {} } }))
+  await emit(client, 'guildBanAdd', { guild: { id: 'g1' } })
+  assert.equal(captures, 0)
+})
+
+test('a throwing capture hook is logged and does not crash the listener', async () => {
+  const { client, register, logger } = setup({ settings: settingsWith({ guildBanAdd: 'log1' }) })
+  register(guildEvent([], { capture: () => { throw new Error('capture boom') } }))
+  await emit(client, 'guildBanAdd', { guild: { id: 'g1' } })
+  assert.equal(logger.calls.error.length, 1)
+})
+
+test('real role, channel, guild and voice handlers preserve pre-mutation state across slow cacheGuild', async () => {
+  const roleMod = require('../src/bot/events/guildRoleUpdate')
+  const channelMod = require('../src/bot/events/channelUpdate')
+  const guildMod = require('../src/bot/events/guildUpdate')
+  const voiceMod = require('../src/bot/events/voiceStateUpdate')
+
+  const client = new EventEmitter()
+  client.user = { id: 'bot' }
+  client.guildSettingsCache = {}
+  const logChannel = { permissionsFor: () => new PermissionsBitField(ALL) }
+  client.channels = { cache: new Map([['log1', logChannel]]) }
+  client.guilds = { cache: new Map([['g1', { id: 'g1', available: true }]]) }
+  const sent = []
+  const send = async pkg => sent.push(pkg)
+
+  let releaseCache
+  const cacheGuild = id => new Promise(resolve => {
+    releaseCache = () => {
+      client.guildSettingsCache[id] = {
+        event_logs: { guildRoleUpdate: 'log1', channelUpdate: 'log1', guildUpdate: 'log1', voiceStateUpdate: 'log1' },
+        eventIsDisabled: () => false,
+        isChannelIgnored: () => false,
+        isLogBots: () => true
+      }
+      resolve()
+    }
+  })
+  const register = createEventRegistrar({ client, cacheGuild, logger: fakeLogger() })
+
+  const roleHandler = roleMod.createHandler({ send, findEntry: async () => null, wait: async () => {}, logger: fakeLogger() })
+  register({ ...roleMod, handle: roleHandler })
+
+  const oldRole = { guild: { id: 'g1' }, id: 'r1', name: 'Old', color: 0, hoist: false, mentionable: false, managed: false, permissions: { bitfield: 0n } }
+  const newRole = { guild: { id: 'g1' }, id: 'r1', name: 'FirstRename', color: 0, hoist: false, mentionable: false, managed: false, permissions: { bitfield: 0n } }
+  client.emit(roleMod.on, oldRole, newRole)
+  newRole.name = 'SecondRename'
+  releaseCache()
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(sent.length, 1)
+  assert.match(sent[0].embeds[0].fields[0].value, /Now: FirstRename/)
+
+  // Confirm the other update modules also declare capture hooks.
+  assert.equal(typeof channelMod.capture, 'function')
+  assert.equal(typeof guildMod.capture, 'function')
+  assert.equal(typeof voiceMod.capture, 'function')
+})

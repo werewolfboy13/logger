@@ -5,10 +5,10 @@ const { emojiSnapshot, emojiDetails, logEmojiChange } = require('../utils/emojiL
 // discord.js also sends this when only the roles allowed to use the emoji change; upstream logged
 // renames only, and so does this.
 function createHandler ({ now = Date.now, ...deps }) {
-  return async (oldEmoji, newEmoji) => {
-    const since = now()
-    const e = emojiSnapshot(newEmoji)
-    const oldName = oldEmoji.name
+  return async (oldEmoji, newEmoji, snapshot) => {
+    const since = snapshot?.since ?? now()
+    const e = snapshot?.emoji ?? emojiSnapshot(newEmoji)
+    const oldName = snapshot ? snapshot.oldName : oldEmoji.name
     if (oldName === e.name) return
     await logEmojiChange(deps, {
       guild: newEmoji.guild,
@@ -28,6 +28,7 @@ module.exports = {
   on: Events.GuildEmojiUpdate,
   guildId: (oldEmoji, newEmoji) => newEmoji.guild.id,
   settingsName: 'guildEmojisUpdate',
+  capture: (oldEmoji, newEmoji) => ({ emoji: emojiSnapshot(newEmoji), oldName: oldEmoji.name, since: Date.now() }),
   createHandler,
   handle: (...args) => {
     const delayed = require('../modules/delayedWork').botDelayedWork()

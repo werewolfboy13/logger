@@ -28,14 +28,15 @@ const RETRY_MS = 3000
 // Like upstream, nothing is logged without the audit-log entry (upstream: "if (!log) return"), nor
 // when a bot created the channel and the server does not log bots.
 function createHandler ({ client, send, findEntry = findAuditEntry, wait = ms => new Promise(resolve => setTimeout(resolve, ms)), now = Date.now, logger }) {
-  return async channel => {
+  return async (channel, snapshot) => {
     const { guild } = channel
     if (!guild) return
-    const since = now()
+    const since = snapshot?.since ?? now()
     // discord.js changes the cached channel in place on a later update (a rename during the lookup),
     // so what is shown is read now, before any wait.
-    const { name, type } = channel
-    const overwriteFields = roleOverwriteFields(channel)
+    const name = snapshot ? snapshot.name : channel.name
+    const type = snapshot ? snapshot.type : channel.type
+    const overwriteFields = snapshot ? snapshot.overwriteFields : roleOverwriteFields(channel)
     const look = () => findEntry(guild, { type: AuditLogEvent.ChannelCreate, targetId: channel.id, maxAgeMs: MAX_AGE_MS, since }, logger)
     let entry = await look()
     if (!entry) {
@@ -65,6 +66,7 @@ module.exports = {
   on: Events.ChannelCreate,
   guildId: channel => channel.guild?.id,
   settingsName: 'channelCreate',
+  capture: channel => ({ name: channel.name, type: channel.type, overwriteFields: channel.guild ? roleOverwriteFields(channel) : [], since: Date.now() }),
   createHandler,
   RETRY_MS,
   handle: (...args) => {

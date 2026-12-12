@@ -5,7 +5,11 @@ const { hasChannelPerms } = require('../utils/permissions')
 // An event file declares:
 //   on            the discord.js event it listens to (Events.X)
 //   once          optional; listen once instead of on every event
-//   handle        async (...args) => {}, called with discord.js's arguments
+//   capture       optional (...args) => snapshot. Runs synchronously before any await (cacheGuild
+//                 or confirmLogChannel), so live discord.js cached objects cannot be mutated in
+//                 place while the registrar waits. Passed as the final argument to handle.
+//   handle        async (...args) => {}, called with discord.js's arguments (plus the captured
+//                 snapshot when capture is declared)
 //   guildId       optional (...args) => guild id. When present, the event is a server log: it only
 //                 runs when the server has a log channel set for it, the bot may manage webhooks and
 //                 view the audit log there, and the server has not disabled it.
@@ -18,8 +22,19 @@ const { hasChannelPerms } = require('../utils/permissions')
 // whether it still exists (and clears the setting when it does not); resolves to the channel or null.
 function createEventRegistrar ({ client, cacheGuild, logger, confirmLogChannel = async () => null }) {
   async function dispatch (event, args) {
+    let hasCapture = false
+    let captured
+    const captureOnce = () => {
+      if (event.capture && !hasCapture) {
+        hasCapture = true
+        captured = event.capture(...args)
+      }
+    }
+    const callArgs = () => (event.capture ? [...args, captured] : args)
+
     if (!event.guildId) {
-      await event.handle(...args)
+      captureOnce()
+      await event.handle(...callArgs())
       return
     }
 
@@ -29,21 +44,29 @@ function createEventRegistrar ({ client, cacheGuild, logger, confirmLogChannel =
       return
     }
 
-    if (!client.guildSettingsCache[guildId]) await cacheGuild(guildId)
+    if (!client.guildSettingsCache[guildId]) {
+      captureOnce()
+      await cacheGuild(guildId)
+    }
     const settings = client.guildSettingsCache[guildId]
     if (!settings) return
 
     const logChannelId = settings.event_logs?.[event.settingsName]
     if (!logChannelId) return
-    const logChannel = client.channels.cache.get(logChannelId) ??
-      await confirmLogChannel(client.guilds?.cache.get(guildId), logChannelId)
+    if (settings.eventIsDisabled(event.settingsName)) return
+
+    let logChannel = client.channels.cache.get(logChannelId)
+    if (!logChannel) {
+      captureOnce()
+      logChannel = await confirmLogChannel(client.guilds?.cache.get(guildId), logChannelId)
+    }
     if (!logChannel) return
 
     const perms = ['manageWebhooks', 'viewAuditLog', ...(event.requiredPerms || [])]
     if (!hasChannelPerms(logChannel, client.user.id, perms)) return
 
-    if (settings.eventIsDisabled(event.settingsName)) return
-    await event.handle(...args)
+    captureOnce()
+    await event.handle(...callArgs())
   }
 
   return function register (event) {

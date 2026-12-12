@@ -3,9 +3,9 @@ const { emojiSnapshot, emojiDetails, logEmojiChange } = require('../utils/emojiL
 
 // An emoji was removed from the server (eris: guildEmojisUpdate with one emoji fewer).
 function createHandler ({ now = Date.now, ...deps }) {
-  return async emoji => {
-    const since = now()
-    const e = emojiSnapshot(emoji)
+  return async (emoji, snapshot) => {
+    const since = snapshot?.since ?? now()
+    const e = snapshot?.emoji ?? emojiSnapshot(emoji)
     await logEmojiChange(deps, {
       guild: emoji.guild,
       emoji: e,
@@ -22,6 +22,7 @@ module.exports = {
   on: Events.GuildEmojiDelete,
   guildId: emoji => emoji.guild.id,
   settingsName: 'guildEmojisUpdate',
+  capture: emoji => ({ emoji: emojiSnapshot(emoji), since: Date.now() }),
   createHandler,
   handle: (...args) => {
     const delayed = require('../modules/delayedWork').botDelayedWork()

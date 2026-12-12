@@ -46,10 +46,10 @@ const colorsOf = v => Object.fromEntries(COLORS.map(([prop, k]) => [prop, (v !==
 // role is discord.js's cached role, which it changes in place when the next update arrives, so what is
 // compared is copied first, before any wait.
 function createHandler ({ send, findEntry = findAuditEntry, wait = ms => new Promise(resolve => setTimeout(resolve, ms)), now = Date.now, logger }) {
-  return async (oldRole, role) => {
-    const state = stateOf(role)
-    const was = stateOf(oldRole)
-    const since = now()
+  return async (oldRole, role, snapshot) => {
+    const state = snapshot?.state ?? stateOf(role)
+    const was = snapshot?.was ?? stateOf(oldRole)
+    const since = snapshot?.since ?? now()
     const { guild } = role
 
     const changed = PROPS.filter(([prop, , , show]) => show(state[prop]) !== show(was[prop]))
@@ -182,6 +182,7 @@ module.exports = {
   on: Events.GuildRoleUpdate,
   guildId: (oldRole, role) => role.guild.id,
   settingsName: 'guildRoleUpdate',
+  capture: (oldRole, role) => ({ state: stateOf(role), was: stateOf(oldRole), since: Date.now() }),
   createHandler,
   RETRY_MS,
   handle: (...args) => {

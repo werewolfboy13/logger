@@ -1,26 +1,25 @@
 const { Events } = require('discord.js')
 const { voiceChange, channelKind, channelText } = require('../utils/voiceChange')
-const { getAuthorField, idField } = require('../utils/embeds')
-const { formatUser } = require('../utils/formatUser')
+const { idField } = require('../utils/embeds')
 const { isIgnoredChannel } = require('../utils/logSettings')
 
 // A member left a voice or stage channel. discord.js has one voiceStateUpdate event for every voice
 // change; this file logs only leaves (see voiceChange).
 function createHandler ({ client, send }) {
-  return async (oldState, newState) => {
-    const change = voiceChange(oldState, newState)
+  return async (oldState, newState, snapshot) => {
+    const change = snapshot !== undefined ? snapshot : voiceChange(oldState, newState)
     if (change?.kind !== 'leave') return
-    const { guildId, member, channel } = change
+    const { guildId, userId, author, memberText, channel } = change
     if (isIgnoredChannel(client.guildSettingsCache[guildId], channel.id, channel)) return
     await send({
       guildID: guildId,
       eventName: 'voiceChannelLeave',
       embeds: [{
-        author: getAuthorField(member),
-        description: `**${formatUser(member)}** left ${channelKind(channel)} channel: ${channel.name}.`,
+        author,
+        description: `**${memberText}** left ${channelKind(channel)} channel: ${channel.name}.`,
         fields: [
           { name: 'Channel', value: channelText(channel) },
-          idField({ User: member.id, Channel: channel.id })
+          idField({ User: userId, Channel: channel.id })
         ],
         color: 3553599
       }]
@@ -33,6 +32,7 @@ module.exports = {
   on: Events.VoiceStateUpdate,
   guildId: (oldState, newState) => newState.guild.id,
   settingsName: 'voiceChannelLeave',
+  capture: (oldState, newState) => voiceChange(oldState, newState),
   createHandler,
   handle: (...args) => {
     handler ??= createHandler({ client: global.bot, send: require('../modules/webhooksender') })
