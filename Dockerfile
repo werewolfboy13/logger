@@ -3,8 +3,8 @@
 # Base images. The defaults are Docker Hardened Images, which need `docker login dhi.io`. To build
 # without a DHI login, use the official images instead:
 #   docker build --build-arg NODE_IMAGE=node:26-slim --build-arg NODE_DEV_IMAGE=node:26 .
-# NODE_DEV_IMAGE needs npm and git (one dependency is installed from GitHub); NODE_IMAGE needs only
-# node. compose.yaml passes both from .env, so change them there when building with compose.
+# NODE_DEV_IMAGE needs npm; NODE_IMAGE needs only node. compose.yaml passes both from .env, so
+# change them there when building with compose.
 ARG NODE_IMAGE=dhi.io/node:26
 ARG NODE_DEV_IMAGE=dhi.io/node:26-dev
 

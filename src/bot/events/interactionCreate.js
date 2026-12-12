@@ -33,7 +33,7 @@ function createComponentWaiter () {
   }
 
   function awaitComponent (customIds, userId, timeoutMs = 60000) {
-    const ids = Array.isArray(customIds) ? customIds : [customIds]
+    const ids = [...new Set(Array.isArray(customIds) ? customIds : [customIds])]
     return new Promise((resolve, reject) => {
       const entry = { ids, userId, resolve, reject, timer: null }
       entry.timer = setTimeout(() => {
@@ -43,7 +43,7 @@ function createComponentWaiter () {
       entry.timer.unref?.()
       for (const id of ids) {
         const previous = pending.get(id)
-        if (previous) {
+        if (previous && previous !== entry) {
           removeEntry(previous)
           previous.reject(new Error('Component waiter replaced.'))
         }

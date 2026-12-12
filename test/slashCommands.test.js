@@ -1,7 +1,7 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const path = require('node:path')
-const { ChannelType, ComponentType, MessageFlags, PermissionFlagsBits, PermissionsBitField, Routes } = require('discord.js')
+const { ChannelType, ComponentType, InteractionContextType, MessageFlags, PermissionFlagsBits, PermissionsBitField, Routes } = require('discord.js')
 const { fakeLogger } = require('./helpers')
 
 process.env.AES_KEY = process.env.AES_KEY || 'test-key'
@@ -186,7 +186,7 @@ test('slashcommandconstants defines valid Discord command payloads without eris'
   }
   const withoutInvite = buildCommands({ disableInviteCommands: true })
   assert.ok(!withoutInvite.some(c => c.name === 'invite'))
-  assert.ok(withoutInvite.every(c => Array.isArray(c.contexts) && c.contexts.length === 1), 'global commands set guild-only contexts')
+  assert.ok(withoutInvite.every(c => Array.isArray(c.contexts) && c.contexts.length === 1 && c.contexts[0] === InteractionContextType.Guild), 'global commands set guild-only contexts')
   const withDev = buildCommands({ includeDeveloper: true })
   assert.equal(withDev.length, commands.length + developerCommands.length)
   assert.ok(withDev.every(c => !('contexts' in c) && !('dm_permission' in c)), 'guild commands omit global contexts and deprecated dm_permission')
@@ -649,11 +649,12 @@ test('/archive returns early on invalid amount, paginates >100 messages, and sup
     channel: {
       id: 'c1',
       messages: {
-        fetch: async () => {
-          const map = new Map()
-          map.set('thinking', { id: 'thinking', author: client.user, createdTimestamp: Date.now(), content: '', embeds: [], attachments: { first: () => null }, applicationId: 'bot', interactionMetadata: { id: 'int-99' } })
-          for (let i = 0; i < 5; i++) map.set(String(100 - i), makeMsg(i))
-          return map
+        fetch: async opts => {
+          const all = [
+            ['thinking', { id: 'thinking', author: client.user, createdTimestamp: Date.now(), content: '', embeds: [], attachments: { first: () => null }, applicationId: 'bot', interactionMetadata: { id: 'int-99' } }],
+            ...Array.from({ length: 5 }, (_, i) => [String(100 - i), makeMsg(i)])
+          ]
+          return new Map(all.slice(0, opts.limit))
         }
       }
     }
@@ -744,6 +745,7 @@ test('/setup ALL option is never pre-selected, clearing all presets clears guild
   assert.equal(saved[0][1], '')
   assert.ok(!saved[0][2].includes('messageDelete'), 'stale snapshot must not clear an event moved to c2')
   assert.ok(saved[0][2].includes('guildEmojisUpdate'), 'clearing all presets removes guildEmojisUpdate too')
+  assert.equal(comp.updates.length, 2, 'subsequent refresh and timeout clear use the fresh component interaction token')
 })
 
 test('/setup list shows configured channels and notes disabled events', async () => {
