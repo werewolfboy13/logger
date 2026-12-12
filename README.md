@@ -8,11 +8,10 @@
 
 ## Port status (this branch)
 
-This branch is moving Logger from the eris library to discord.js, ahead of a public Docker image
-(`werewolfboy13/logger` on Docker Hub, no login needed). **It is not ready to use yet:** the bot
-logs every event type, but its slash commands (including `/setup`) don't answer yet (step 6), so
-only servers already set up under upstream's bot are logged. To run Logger today, use the upstream
-`selfhost` branch, which still uses eris.
+This branch moves Logger from the eris library to discord.js, ahead of a public Docker image
+(`werewolfboy13/logger` on Docker Hub, no login needed). All seven discord.js port steps are done
+(events, slash commands, `/setup`, `/reset`, `/status`, and `eris` removed); former Patreon
+features and the CI/publishing workflow are next before the first public image release.
 
 | Step | What it covers | Status |
 |---|---|---|
@@ -21,10 +20,10 @@ only servers already set up under upstream's bot are logged. To run Logger today
 | 3 | Message logs: deleted, edited, bulk deleted | Done |
 | 4 | Member, ban, role, channel, server and invite logs | Done |
 | 5 | Voice and emoji logs | Done |
-| 6 | Slash commands and `/setup`, new `/reset` and `/status` | Planned |
-| 7 | Remove eris | Planned |
-| — | Former Patreon features as normal settings | Planned |
-| — | Docker image, compose file, setup guide, first release | In progress: Dockerfile, compose files and [setup guide](docs/SELFHOST.md) done; image not published yet |
+| 6 | Slash commands and `/setup`, new `/reset` and `/status` | Done |
+| 7 | Remove eris | Done |
+| — | Former Patreon features as normal settings | In progress |
+| — | Docker image, compose file, setup guide, first release | In progress: Dockerfile, compose files and [setup guide](docs/SELFHOST.md) done; CI & image publishing next |
 
 The first usable image is planned after step 6, roughly two to three weeks out (as of
 2026-12-04). The full plan is in [docs/plan/PLAN.md](docs/plan/PLAN.md).
