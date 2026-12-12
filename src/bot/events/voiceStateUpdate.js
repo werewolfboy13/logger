@@ -14,7 +14,7 @@ const MAX_AGE_MS = 3000
 // logged.
 function createHandler ({ client, send, findEntry = findAuditEntry, now = Date.now, logger }) {
   return async (oldState, newState, snapshot) => {
-    const change = snapshot !== undefined ? snapshot.change : voiceChange(oldState, newState)
+    const change = snapshot != null ? snapshot.change : voiceChange(oldState, newState)
     if (!change || (change.mute === null && change.deaf === null)) return
     const since = snapshot?.since ?? now()
     const { guildId, userId, author, memberText, channel, mute, deaf } = change

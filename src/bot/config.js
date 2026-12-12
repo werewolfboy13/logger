@@ -25,7 +25,7 @@ function retentionDays (env = process.env, logger) {
   if (raw === undefined || raw === null) return DEFAULT_RETENTION_DAYS
   const trimmed = String(raw).trim()
   if (!trimmed) return DEFAULT_RETENTION_DAYS
-  if (/^[1-9]\d*$/.test(trimmed)) {
+  if (/^\d+$/.test(trimmed)) {
     const parsed = Number.parseInt(trimmed, 10)
     if (parsed >= 1 && parsed <= MAX_RETENTION_DAYS) return parsed
   }

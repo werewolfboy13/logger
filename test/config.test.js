@@ -32,13 +32,14 @@ test('retentionDays defaults to 2 when unset or blank', () => {
 test('retentionDays parses valid positive integers', () => {
   const logger = fakeLogger()
   assert.equal(retentionDays({ MESSAGE_RETENTION_DAYS: '1' }, logger), 1)
+  assert.equal(retentionDays({ MESSAGE_RETENTION_DAYS: '07' }, logger), 7)
   assert.equal(retentionDays({ MESSAGE_RETENTION_DAYS: ' 14 ' }, logger), 14)
   assert.equal(retentionDays({ MESSAGE_RETENTION_DAYS: '365' }, logger), 365)
   assert.equal(logger.calls.warn.length, 0)
 })
 
 test('retentionDays rejects 0, negatives, decimals, garbage and huge values with a warning', () => {
-  for (const bad of ['0', '-2', '1.5', '2d', 'abc', '999999']) {
+  for (const bad of ['0', '00', '-2', '1.5', '2d', 'abc', '999999']) {
     const logger = fakeLogger()
     assert.equal(retentionDays({ MESSAGE_RETENTION_DAYS: bad }, logger), 2, bad)
     assert.equal(logger.calls.warn.length, 1, bad)

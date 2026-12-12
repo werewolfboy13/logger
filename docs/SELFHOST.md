@@ -244,8 +244,9 @@ from the old folder, run `chmod 600` on the copied `.env` and dumps, verify the 
 old folder from the drive only once `docker compose ps` in the new folder shows the bot healthy, and
 empty the Trash (or network-share recycle bin / snapshots) before unplugging the drive. That hides
 the files but doesn't guarantee they are wiped on flash drives: if the drive will leave your hands,
-reset the bot token in the Discord developer portal (plus any webhook URL or paste token you set),
-put the new values in `.env` and run `docker compose up -d`, and overwrite-erase the drive.
+reset the bot token in the Discord developer portal (plus any webhook URL, paste token or
+`SENTRY_URI` you set), put the new values in `.env` and restart the bot as you normally do, and
+overwrite-erase the drive.
 `compose.yaml` names the project, so the new folder uses the same database.
 
 Copy backups to a drive only as an extra copy: anyone who has the drive can read them.

@@ -34,7 +34,6 @@ function voiceChange (oldState, newState) {
   const base = {
     guildId: newState.guild.id,
     userId: newState.id,
-    member,
     author: getAuthorField(member),
     memberText: formatUser(member)
   }
@@ -60,7 +59,8 @@ function voiceChange (oldState, newState) {
 function channelOf (guild, id) {
   const ch = guild.channels.cache.get(id)
   if (!ch) return null
-  return { id: ch.id, name: ch.name, type: ch.type, parentId: ch.parentId ?? null, isThread: () => Boolean(ch.isThread?.()) }
+  const thread = Boolean(ch.isThread?.())
+  return { id: ch.id, name: ch.name, type: ch.type, parentId: ch.parentId ?? null, isThread: () => thread }
 }
 
 function flipped (before, after) {

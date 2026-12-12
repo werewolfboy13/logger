@@ -274,49 +274,174 @@ test('a throwing capture hook is logged and does not crash the listener', async 
   assert.equal(logger.calls.error.length, 1)
 })
 
-test('real role, channel, guild and voice handlers preserve pre-mutation state across slow cacheGuild', async () => {
-  const roleMod = require('../src/bot/events/guildRoleUpdate')
-  const channelMod = require('../src/bot/events/channelUpdate')
-  const guildMod = require('../src/bot/events/guildUpdate')
-  const voiceMod = require('../src/bot/events/voiceStateUpdate')
+test('all 12 capture-declaring handlers preserve pre-mutation state across slow cacheGuild', async () => {
+  const { ChannelType } = require('discord.js')
+  const roleUpdate = require('../src/bot/events/guildRoleUpdate')
+  const roleCreate = require('../src/bot/events/guildRoleCreate')
+  const channelUpdate = require('../src/bot/events/channelUpdate')
+  const channelCreate = require('../src/bot/events/channelCreate')
+  const guildUpdate = require('../src/bot/events/guildUpdate')
+  const voiceState = require('../src/bot/events/voiceStateUpdate')
+  const voiceJoin = require('../src/bot/events/voiceChannelJoin')
+  const voiceLeave = require('../src/bot/events/voiceChannelLeave')
+  const voiceSwitch = require('../src/bot/events/voiceChannelSwitch')
+  const emojiCreate = require('../src/bot/events/emojiCreate')
+  const emojiDelete = require('../src/bot/events/emojiDelete')
+  const emojiUpdate = require('../src/bot/events/emojiUpdate')
 
-  const client = new EventEmitter()
-  client.user = { id: 'bot' }
-  client.guildSettingsCache = {}
-  const logChannel = { permissionsFor: () => new PermissionsBitField(ALL) }
-  client.channels = { cache: new Map([['log1', logChannel]]) }
-  client.guilds = { cache: new Map([['g1', { id: 'g1', available: true }]]) }
-  const sent = []
-  const send = async pkg => sent.push(pkg)
-
-  let releaseCache
-  const cacheGuild = id => new Promise(resolve => {
-    releaseCache = () => {
-      client.guildSettingsCache[id] = {
-        event_logs: { guildRoleUpdate: 'log1', channelUpdate: 'log1', guildUpdate: 'log1', voiceStateUpdate: 'log1' },
-        eventIsDisabled: () => false,
-        isChannelIgnored: () => false,
-        isLogBots: () => true
+  const makeHarness = (mod, makeHandler) => {
+    const client = new EventEmitter()
+    client.user = { id: 'bot' }
+    client.guildSettingsCache = {}
+    const logChannel = { permissionsFor: () => new PermissionsBitField(ALL) }
+    client.channels = { cache: new Map([['log1', logChannel]]) }
+    client.guilds = { cache: new Map([['g1', { id: 'g1', available: true }]]) }
+    const sent = []
+    const send = async pkg => sent.push(pkg)
+    let releaseCache
+    const cacheGuild = id => new Promise(resolve => {
+      releaseCache = () => {
+        client.guildSettingsCache[id] = {
+          event_logs: { [mod.settingsName]: 'log1' },
+          eventIsDisabled: () => false,
+          isChannelIgnored: () => false,
+          isLogBots: () => true
+        }
+        resolve()
       }
-      resolve()
-    }
-  })
-  const register = createEventRegistrar({ client, cacheGuild, logger: fakeLogger() })
+    })
+    const register = createEventRegistrar({ client, cacheGuild, logger: fakeLogger() })
+    register({ ...mod, handle: makeHandler({ client, send }) })
+    return { client, sent, flush: async () => { releaseCache(); await new Promise(resolve => setTimeout(resolve, 10)) } }
+  }
 
-  const roleHandler = roleMod.createHandler({ send, findEntry: async () => null, wait: async () => {}, logger: fakeLogger() })
-  register({ ...roleMod, handle: roleHandler })
+  const modUser = { id: 'mod', username: 'mod', tag: 'mod', bot: false, displayAvatarURL: () => '' }
+  const executorEntry = extra => ({ executor: modUser, executorId: 'mod', ...extra })
+  const wait = async () => false
 
-  const oldRole = { guild: { id: 'g1' }, id: 'r1', name: 'Old', color: 0, hoist: false, mentionable: false, managed: false, permissions: { bitfield: 0n } }
-  const newRole = { guild: { id: 'g1' }, id: 'r1', name: 'FirstRename', color: 0, hoist: false, mentionable: false, managed: false, permissions: { bitfield: 0n } }
-  client.emit(roleMod.on, oldRole, newRole)
-  newRole.name = 'SecondRename'
-  releaseCache()
-  await new Promise(resolve => setTimeout(resolve, 10))
-  assert.equal(sent.length, 1)
-  assert.match(sent[0].embeds[0].fields[0].value, /Now: FirstRename/)
+  // 1. guildRoleUpdate
+  {
+    const h = makeHarness(roleUpdate, ({ send }) => roleUpdate.createHandler({ send, findEntry: async () => null, wait, logger: fakeLogger() }))
+    const oldR = { guild: { id: 'g1' }, id: 'r1', name: 'Old', color: 0, hoist: false, mentionable: false, managed: false, permissions: { bitfield: 0n } }
+    const newR = { guild: { id: 'g1' }, id: 'r1', name: 'First', color: 0, hoist: false, mentionable: false, managed: false, permissions: { bitfield: 0n } }
+    h.client.emit(roleUpdate.on, oldR, newR)
+    newR.name = 'Mutated'
+    await h.flush()
+    assert.match(h.sent[0].embeds[0].fields[0].value, /Now: First/)
+  }
 
-  // Confirm the other update modules also declare capture hooks.
-  assert.equal(typeof channelMod.capture, 'function')
-  assert.equal(typeof guildMod.capture, 'function')
-  assert.equal(typeof voiceMod.capture, 'function')
+  // 2. guildRoleCreate
+  {
+    const h = makeHarness(roleCreate, ({ send }) => roleCreate.createHandler({ send, findEntry: async () => executorEntry(), wait, logger: fakeLogger() }))
+    const role = { guild: { id: 'g1' }, id: 'r1', name: 'CreatedName', managed: false }
+    h.client.emit(roleCreate.on, role)
+    role.name = 'Mutated'
+    await h.flush()
+    assert.equal(h.sent[0].embeds[0].fields[0].value, 'CreatedName')
+  }
+
+  // 3. channelUpdate
+  {
+    const h = makeHarness(channelUpdate, ({ client, send }) => channelUpdate.createHandler({ client, send, findEntry: async () => null, wait, logger: fakeLogger() }))
+    const guild = { id: 'g1', roles: { cache: new Map() }, members: { cache: new Map() } }
+    const oldC = { guild, id: 'c1', name: 'old', type: ChannelType.GuildText, createdTimestamp: 1000, permissionOverwrites: { cache: new Map() } }
+    const newC = { guild, id: 'c1', name: 'first', type: ChannelType.GuildText, createdTimestamp: 1000, permissionOverwrites: { cache: new Map() } }
+    h.client.emit(channelUpdate.on, oldC, newC)
+    newC.name = 'mutated'
+    await h.flush()
+    assert.match(h.sent[0].embeds[0].fields[1].value, /Now: first/)
+  }
+
+  // 4. channelCreate
+  {
+    const h = makeHarness(channelCreate, ({ client, send }) => channelCreate.createHandler({ client, send, findEntry: async () => executorEntry(), wait, logger: fakeLogger() }))
+    const guild = { id: 'g1', roles: { cache: new Map() }, members: { cache: new Map() } }
+    const ch = { guild, id: 'c1', name: 'fresh', type: ChannelType.GuildText, permissionOverwrites: { cache: new Map() } }
+    h.client.emit(channelCreate.on, ch)
+    ch.name = 'mutated'
+    await h.flush()
+    assert.equal(h.sent[0].embeds[0].fields[0].value, 'fresh')
+  }
+
+  // 5. guildUpdate
+  {
+    const h = makeHarness(guildUpdate, ({ send }) => guildUpdate.createHandler({ send, findEntry: async () => executorEntry({ changes: [{ key: 'name', old: 'OldG', new: 'FirstG' }] }), wait, logger: fakeLogger() }))
+    const oldG = { id: 'g1', name: 'OldG', features: [], members: { cache: new Map() }, channels: { cache: new Map() } }
+    const newG = { id: 'g1', name: 'FirstG', features: [], members: { cache: new Map() }, channels: { cache: new Map() } }
+    h.client.emit(guildUpdate.on, oldG, newG)
+    newG.name = 'MutatedG'
+    await h.flush()
+    assert.match(h.sent[0].embeds[0].fields[0].value, /Now: \*\*FirstG\*\*/)
+  }
+
+  // 6–9. voiceStateUpdate, voiceChannelJoin, voiceChannelLeave, voiceChannelSwitch
+  const makeVoice = () => {
+    const ch1 = { id: 'v1', name: 'Alpha', type: ChannelType.GuildVoice, isThread: () => false }
+    const ch2 = { id: 'v2', name: 'Beta', type: ChannelType.GuildVoice, isThread: () => false }
+    const guild = { id: 'g1', channels: { cache: new Map([['v1', ch1], ['v2', ch2]]) } }
+    const u = { id: 'u1', username: 'alice', tag: 'alice', globalName: null, displayAvatarURL: () => '' }
+    const member = { id: 'u1', user: u, nickname: 'BeforeNick', displayAvatarURL: () => '' }
+    const vs = fields => ({ guild, id: 'u1', channelId: null, serverMute: false, serverDeaf: false, ...fields, get member () { return member } })
+    return { ch1, ch2, member, vs }
+  }
+  {
+    const { ch1, member, vs } = makeVoice()
+    const h = makeHarness(voiceState, ({ client, send }) => voiceState.createHandler({ client, send, findEntry: async () => executorEntry({ changes: [{ key: 'mute', old: false, new: true }] }), logger: fakeLogger() }))
+    const live = vs({ channelId: 'v1', serverMute: true })
+    h.client.emit(voiceState.on, vs({ channelId: 'v1', serverMute: false }), live)
+    live.serverMute = false
+    member.nickname = 'AfterNick'
+    ch1.name = 'Renamed'
+    await h.flush()
+    assert.match(h.sent[0].embeds[0].description, /BeforeNick/)
+    assert.equal(h.sent[0].embeds[0].fields[1].value, '<#v1> (Alpha)')
+  }
+  {
+    const { ch1, member, vs } = makeVoice()
+    const h = makeHarness(voiceJoin, ({ client, send }) => voiceJoin.createHandler({ client, send }))
+    const live = vs({ channelId: 'v1' })
+    h.client.emit(voiceJoin.on, vs({}), live)
+    live.channelId = null
+    member.nickname = 'AfterNick'
+    ch1.name = 'Renamed'
+    await h.flush()
+    assert.match(h.sent[0].embeds[0].description, /BeforeNick.*Alpha/)
+  }
+  {
+    const { ch1, member, vs } = makeVoice()
+    const h = makeHarness(voiceLeave, ({ client, send }) => voiceLeave.createHandler({ client, send }))
+    const live = vs({})
+    h.client.emit(voiceLeave.on, vs({ channelId: 'v1' }), live)
+    live.channelId = 'v1'
+    member.nickname = 'AfterNick'
+    ch1.name = 'Renamed'
+    await h.flush()
+    assert.match(h.sent[0].embeds[0].description, /BeforeNick.*Alpha/)
+  }
+  {
+    const { ch1, ch2, member, vs } = makeVoice()
+    const h = makeHarness(voiceSwitch, ({ client, send }) => voiceSwitch.createHandler({ client, send }))
+    const live = vs({ channelId: 'v2' })
+    h.client.emit(voiceSwitch.on, vs({ channelId: 'v1' }), live)
+    live.channelId = 'v1'
+    member.nickname = 'AfterNick'
+    ch1.name = 'Renamed1'
+    ch2.name = 'Renamed2'
+    await h.flush()
+    assert.match(h.sent[0].embeds[0].description, /BeforeNick.*Alpha.*Beta/)
+  }
+
+  // 10–12. emojiCreate, emojiDelete, emojiUpdate
+  for (const [mod, makeArgs, mutate, expected] of [
+    [emojiCreate, () => [{ guild: { id: 'g1' }, id: 'e1', name: 'orig', managed: false, animated: false }], ([e]) => { e.name = 'mutated' }, /Name = orig/],
+    [emojiDelete, () => [{ guild: { id: 'g1' }, id: 'e1', name: 'gone', managed: false, animated: false }], ([e]) => { e.name = 'mutated' }, /Name = gone/],
+    [emojiUpdate, () => [{ guild: { id: 'g1' }, id: 'e1', name: 'before', managed: false, animated: false }, { guild: { id: 'g1' }, id: 'e1', name: 'after', managed: false, animated: false }], ([, e]) => { e.name = 'mutated' }, /Name = after/]
+  ]) {
+    const h = makeHarness(mod, ({ send }) => mod.createHandler({ send, findEntry: async () => executorEntry({ changes: [{ key: 'name', old: 'before', new: 'after' }] }), wait, logger: fakeLogger() }))
+    const args = makeArgs()
+    h.client.emit(mod.on, ...args)
+    mutate(args)
+    await h.flush()
+    assert.match(h.sent[0].embeds[0].fields[0].value, expected, mod.on)
+  }
 })
