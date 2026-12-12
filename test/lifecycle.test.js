@@ -4,7 +4,7 @@ const { EventEmitter } = require('node:events')
 const { setupLifecycle } = require('../src/bot/lifecycle')
 const { fakeLogger } = require('./helpers')
 
-function setup ({ flushIntervalMs = 60000, flushLogs, messageStore, settleEdits } = {}) {
+function setup ({ flushIntervalMs = 60000, flushLogs, messageStore, pruner, settleEdits } = {}) {
   const proc = new EventEmitter()
   const exits = []
   proc.exit = code => exits.push(code)
@@ -21,6 +21,7 @@ function setup ({ flushIntervalMs = 60000, flushLogs, messageStore, settleEdits 
     logger: fakeLogger(),
     flushLogs,
     messageStore,
+    pruner,
     settleEdits,
     proc,
     flushIntervalMs,
@@ -117,6 +118,15 @@ test('a dead Discord connection shuts the bot down with exit code 1', async () =
   life.heartbeat.tick()
   await settle()
   assert.deepEqual(exits, [1])
+})
+
+test('shutdown stops the message retention pruner', async () => {
+  let stopped = 0
+  const { proc, exits } = setup({ pruner: { stop: () => { stopped++ } } })
+  proc.emit('SIGTERM')
+  await settle()
+  assert.equal(stopped, 1)
+  assert.deepEqual(exits, [0])
 })
 
 test('shutdown sends the logs waiting to be grouped', async () => {

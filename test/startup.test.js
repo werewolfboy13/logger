@@ -14,7 +14,16 @@ require.cache[require.resolve('@sentry/node')] = {
     captureException: (...args) => sentryCalls.push(['captureException', ...args])
   }
 }
-const { poolConfig } = require('../src/miscellaneous/generateDB')
+const { poolConfig, ensureTables } = require('../src/miscellaneous/generateDB')
+
+test('ensureTables creates messages, its ts index, and guilds', async () => {
+  const queries = []
+  await ensureTables({ query: async sql => queries.push(sql) })
+  assert.equal(queries.length, 3)
+  assert.match(queries[0], /CREATE TABLE IF NOT EXISTS messages/)
+  assert.match(queries[1], /CREATE INDEX IF NOT EXISTS messages_ts_idx ON messages \(ts\)/)
+  assert.match(queries[2], /CREATE TABLE IF NOT EXISTS guilds/)
+})
 
 test('table creation uses the configured database and port, and gives up on a silent host in 10 s', () => {
   const config = poolConfig({ PGUSER: 'u', PGPASSWORD: 'p', PGHOST: 'h', PGDATABASE: 'logs', PGPORT: '6543' })

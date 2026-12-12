@@ -1,5 +1,5 @@
 const Sentry = require('@sentry/node')
-const { missingEnv } = require('./config')
+const { missingEnv, retentionDays } = require('./config')
 const { sentryOptions } = require('../miscellaneous/sentryOptions')
 const { isTransient } = require('./discordErrors')
 
@@ -37,7 +37,9 @@ async function init () {
   const addBotListeners = require('./utils/addbotlisteners')
   const pgPool = require('../db/clients/postgres')
   const batcher = require('../db/messageBatcher')
+  const { createPruner } = require('../db/messagePruner')
   const { botMessageStore } = require('./utils/storedMessages')
+  const pruner = createPruner({ pool: pgPool, days: retentionDays(process.env, global.logger), logger: global.logger })
 
   global.redis = require('../db/clients/redis')
   const client = createClient()
@@ -52,14 +54,14 @@ async function init () {
     await messageUpdate.settled()
     await updateMessageByID.settled()
   }
-  const { shutdown } = setupLifecycle({ client, batcher, messageStore: botMessageStore(), pgPool, redis: global.redis, logger: global.logger, flushLogs: sendLog.flushQueued, settleEdits, finishDelayed: require('./modules/delayedWork').botDelayedWork().finish })
+  const { shutdown } = setupLifecycle({ client, batcher, messageStore: botMessageStore(), pruner, pgPool, redis: global.redis, logger: global.logger, flushLogs: sendLog.flushQueued, settleEdits, finishDelayed: require('./modules/delayedWork').botDelayedWork().finish })
   // Other code (logger.fatal, a failed startup) shuts down through this too.
   global.shutdown = shutdown
 
   await startBot({
     client,
     token: process.env.BOT_TOKEN,
-    prepare: [generateTables, cacheGuildInfo, () => addBotListeners(client, global.logger)],
+    prepare: [generateTables, () => pruner.start(), cacheGuildInfo, () => addBotListeners(client, global.logger)],
     shutdown,
     logger: global.logger,
     webhook: global.webhook

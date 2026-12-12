@@ -14,6 +14,13 @@ function poolConfig (env) {
   }
 }
 
+// Creates the tables and indexes if they do not exist.
+async function ensureTables (pool) {
+  await pool.query('CREATE TABLE IF NOT EXISTS messages ( id TEXT PRIMARY KEY, author_id TEXT NOT NULL, content TEXT, attachment_b64 TEXT, ts TIMESTAMPTZ )')
+  await pool.query('CREATE INDEX IF NOT EXISTS messages_ts_idx ON messages (ts)')
+  await pool.query('CREATE TABLE IF NOT EXISTS guilds ( id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, ignored_channels TEXT[], disabled_events TEXT[], event_logs JSON, log_bots BOOL, custom_settings JSON )')
+}
+
 // Creates the tables if they do not exist. Throws when the database cannot be reached or a statement
 // fails, so the bot stops at startup instead of running without a database.
 async function generateTables () {
@@ -23,8 +30,7 @@ async function generateTables () {
     console.error('Postgres error while generating the database structure', e)
   })
   try {
-    await loggerDB.query('CREATE TABLE IF NOT EXISTS messages ( id TEXT PRIMARY KEY, author_id TEXT NOT NULL, content TEXT, attachment_b64 TEXT, ts TIMESTAMPTZ )')
-    await loggerDB.query('CREATE TABLE IF NOT EXISTS guilds ( id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, ignored_channels TEXT[], disabled_events TEXT[], event_logs JSON, log_bots BOOL, custom_settings JSON )')
+    await ensureTables(loggerDB)
     console.log('Database tables are in place')
   } finally {
     await loggerDB.end()
@@ -40,5 +46,6 @@ if (require.main === module) {
     })
 }
 
+module.exports.ensureTables = ensureTables
 module.exports.generateTables = generateTables
 module.exports.poolConfig = poolConfig

@@ -8,6 +8,7 @@ function setupLifecycle ({
   client,
   batcher,
   messageStore,
+  pruner,
   pgPool,
   redis,
   logger,
@@ -33,7 +34,7 @@ function setupLifecycle ({
     timeoutMs,
     exit: code => proc.exit(code),
     steps: shutdownSteps({
-      stopTimers: () => { clearInterval(flushTimer); heartbeat?.stop() },
+      stopTimers: () => { clearInterval(flushTimer); heartbeat?.stop(); pruner?.stop() },
       client,
       batcher,
       messageStore,

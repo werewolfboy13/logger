@@ -35,10 +35,12 @@ function setupInit ({ tablesFail = false, fatalInTables = false } = {}) {
   })
   stub('bot/utils/cacheGuildSettings.js', async () => order.push('settings'))
   stub('bot/utils/addbotlisteners.js', c => order.push(c === client ? 'listeners' : 'listeners:wrong client'))
+  const pruner = { start: () => order.push('pruner:start'), stop: () => order.push('pruner:stop') }
   stub('db/clients/postgres.js', {})
   stub('db/messageBatcher.js', {})
+  stub('db/messagePruner.js', { createPruner: opts => { order.prunerOptions = opts; return pruner } })
   stub('db/clients/redis.js', {})
-  return { order }
+  return { order, pruner }
 }
 
 const env = { BOT_TOKEN: 'token', AES_KEY: 'k', PGUSER: 'u', PGPASSWORD: 'p', PGHOST: 'h', PGDATABASE: 'd' }
@@ -74,7 +76,10 @@ async function runInit (options) {
 
 test('the bot prepares, registers listeners on its client, then logs in with BOT_TOKEN', async () => {
   const order = await runInit()
-  assert.deepEqual([...order], ['tables', 'settings', 'listeners', 'login:token'])
+  assert.deepEqual([...order], ['tables', 'pruner:start', 'settings', 'listeners', 'login:token'])
+  // Shutdown stops the retention pruner.
+  assert.equal(typeof order.lifecycle.pruner.stop, 'function')
+  assert.equal(order.prunerOptions.days, 2)
   // Shutdown sends the logs waiting to be grouped.
   assert.equal(order.lifecycle.flushLogs, require('../src/bot/modules/webhooksender').flushQueued)
   // The message store gets the timed DELETE retry and the shutdown step.
