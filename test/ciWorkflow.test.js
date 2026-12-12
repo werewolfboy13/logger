@@ -55,12 +55,19 @@ test('ci.yaml pins every GitHub Action to a 40-char commit SHA and never referen
   const checkoutCount = usesLines.filter(l => l.includes('actions/checkout@')).length
   const noPersistCount = (workflow.match(/persist-credentials:\s*false/g) || []).length
   assert.equal(noPersistCount, checkoutCount, 'every checkout disables persist-credentials')
-  // Privileged BuildKit and QEMU images pinned by sha256 digest
-  assert.match(workflow, /moby\/buildkit:v[0-9.]+@sha256:[0-9a-f]{64}/)
-  assert.match(workflow, /tonistiigi\/binfmt:qemu-[^@\s]+@sha256:[0-9a-f]{64}/)
-  // Isolated DOCKER_CONFIG per job
-  assert.match(workflow, /DOCKER_CONFIG=\$RUNNER_TEMP\/docker/)
-  assert.match(workflow, /placeholder\.invalid/)
+  // Every Buildx and QEMU step pins its privileged image by sha256 digest
+  const buildxCount = usesLines.filter(l => l.includes('docker/setup-buildx-action@')).length
+  const buildkitDigestCount = (workflow.match(/moby\/buildkit:v[0-9.]+@sha256:[0-9a-f]{64}/g) || []).length
+  assert.equal(buildkitDigestCount, buildxCount, 'every Buildx setup pins BuildKit by digest')
+  const qemuCount = usesLines.filter(l => l.includes('docker/setup-qemu-action@')).length
+  const qemuDigestCount = (workflow.match(/tonistiigi\/binfmt:qemu-[^@\s]+@sha256:[0-9a-f]{64}/g) || []).length
+  assert.equal(qemuDigestCount, qemuCount, 'every QEMU setup pins binfmt by digest')
+  // Every Docker job isolates DOCKER_CONFIG with umask 077, mode 700/600, placeholder.invalid, and logout
+  assert.equal((workflow.match(/umask 077/g) || []).length, buildxCount)
+  assert.equal((workflow.match(/DOCKER_CONFIG=\$RUNNER_TEMP\/docker/g) || []).length, buildxCount)
+  assert.equal((workflow.match(/placeholder\.invalid/g) || []).length, buildxCount)
+  assert.equal((workflow.match(/chmod 600 "\$RUNNER_TEMP\/docker\/config\.json"/g) || []).length, buildxCount)
+  assert.equal((workflow.match(/docker logout dhi\.io/g) || []).length, buildxCount)
 })
 
 test('ci.yaml release tag script accepts v3+ semver tags, produces expected Docker Hub tags, and rejects bad inputs', SKIP_OPTS, () => {
@@ -70,6 +77,7 @@ test('ci.yaml release tag script accepts v3+ semver tags, produces expected Dock
   // Standard release v3.4.0 -> 3.4.0, sha-1234567, 3.4, latest
   const stable = runBashStep(script, {
     IMAGE_NAME: 'werewolfboy13/logger',
+    HAS_DOCKERHUB_CREDS: 'true',
     GITHUB_REF_NAME: 'v3.4.0',
     GITHUB_SHA: sha,
     GITHUB_REPOSITORY_OWNER: 'werewolfboy13'
@@ -84,6 +92,7 @@ test('ci.yaml release tag script accepts v3+ semver tags, produces expected Dock
   // Prerelease v3.4.0-rc.1 -> ONLY 3.4.0-rc.1 and sha-1234567 (NOT 3.4 or latest)
   const pre = runBashStep(script, {
     IMAGE_NAME: 'docker.io/werewolfboy13/logger',
+    HAS_DOCKERHUB_CREDS: 'true',
     GITHUB_REF_NAME: 'v3.4.0-rc.1',
     GITHUB_SHA: sha,
     GITHUB_REPOSITORY_OWNER: 'werewolfboy13'
@@ -94,6 +103,16 @@ test('ci.yaml release tag script accepts v3+ semver tags, produces expected Dock
   assert.doesNotMatch(pre.output, /:latest$/m)
   assert.doesNotMatch(pre.output, /:3\.4$/m)
 
+  // Fails fast when Docker Hub secrets are missing
+  const noCreds = runBashStep(script, {
+    IMAGE_NAME: 'werewolfboy13/logger',
+    HAS_DOCKERHUB_CREDS: 'false',
+    GITHUB_REF_NAME: 'v3.4.0',
+    GITHUB_SHA: sha,
+    GITHUB_REPOSITORY_OWNER: 'werewolfboy13'
+  })
+  assert.equal(noCreds.ok, false, 'missing credentials fail fast')
+
   // Rejects non-Docker-Hub registry, upstream namespace, and < v3 tags
   for (const [label, overrides] of [
     ['ghcr.io rejected', { IMAGE_NAME: 'ghcr.io/werewolfboy13/logger', GITHUB_REF_NAME: 'v3.4.0' }],
@@ -102,17 +121,18 @@ test('ci.yaml release tag script accepts v3+ semver tags, produces expected Dock
     ['non-semver tag rejected', { IMAGE_NAME: 'werewolfboy13/logger', GITHUB_REF_NAME: 'vnext' }],
     ['uppercase IMAGE_NAME rejected', { IMAGE_NAME: 'Werewolfboy13/logger', GITHUB_REF_NAME: 'v3.4.0' }]
   ]) {
-    const res = runBashStep(script, { GITHUB_SHA: sha, GITHUB_REPOSITORY_OWNER: 'werewolfboy13', ...overrides })
+    const res = runBashStep(script, { HAS_DOCKERHUB_CREDS: 'true', GITHUB_SHA: sha, GITHUB_REPOSITORY_OWNER: 'werewolfboy13', ...overrides })
     assert.equal(res.ok, false, label)
   }
 })
 
-test('ci.yaml publish-edge script produces :edge and :sha-xxxxxxx and rejects bad IMAGE_NAME', SKIP_OPTS, () => {
+test('ci.yaml publish-edge script produces :edge and :sha-xxxxxxx and rejects bad IMAGE_NAME or missing creds', SKIP_OPTS, () => {
   const script = extractStepRun('Validate image name and compute edge tags')
   const sha = 'abcdef0123456789abcdef0123456789abcdef01'
 
   const ok = runBashStep(script, {
     IMAGE_NAME: 'werewolfboy13/logger',
+    HAS_DOCKERHUB_CREDS: 'true',
     GITHUB_SHA: sha,
     GITHUB_REPOSITORY_OWNER: 'werewolfboy13'
   })
@@ -120,8 +140,17 @@ test('ci.yaml publish-edge script produces :edge and :sha-xxxxxxx and rejects ba
   assert.match(ok.output, /^docker\.io\/werewolfboy13\/logger:edge$/m)
   assert.match(ok.output, /^docker\.io\/werewolfboy13\/logger:sha-abcdef0$/m)
 
+  const noCreds = runBashStep(script, {
+    IMAGE_NAME: 'werewolfboy13/logger',
+    HAS_DOCKERHUB_CREDS: 'false',
+    GITHUB_SHA: sha,
+    GITHUB_REPOSITORY_OWNER: 'werewolfboy13'
+  })
+  assert.equal(noCreds.ok, false, 'missing credentials fail fast')
+
   const badReg = runBashStep(script, {
     IMAGE_NAME: 'ghcr.io/werewolfboy13/logger',
+    HAS_DOCKERHUB_CREDS: 'true',
     GITHUB_SHA: sha,
     GITHUB_REPOSITORY_OWNER: 'werewolfboy13'
   })

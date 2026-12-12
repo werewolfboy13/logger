@@ -81,8 +81,10 @@ jobs:
       - name: Keep Docker logins in the job directory
         if: env.DHI_LOGIN == 'true'
         run: |
-          mkdir -p "$RUNNER_TEMP/docker"
+          umask 077
+          mkdir -p -m 700 "$RUNNER_TEMP/docker"
           printf '{"auths":{"placeholder.invalid":{}}}\n' > "$RUNNER_TEMP/docker/config.json"
+          chmod 600 "$RUNNER_TEMP/docker/config.json"
           if ! DOCKER_CONFIG="$RUNNER_TEMP/docker" docker buildx version; then
             echo "::error::Docker Buildx was not found. Install docker-buildx-plugin system-wide on the runner."
             exit 1
@@ -132,8 +134,13 @@ jobs:
         id: image
         env:
           IMAGE_NAME: ${{ vars.IMAGE_NAME }}
+          HAS_DOCKERHUB_CREDS: ${{ secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' }}
         run: |
           LC_ALL=C
+          if [ "$HAS_DOCKERHUB_CREDS" != "true" ]; then
+            echo "::error::DOCKERHUB_USERNAME and DOCKERHUB_TOKEN secrets must be configured to publish images."
+            exit 1
+          fi
           host='[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]+)?'
           part='[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*'
           if [[ ! "$IMAGE_NAME" =~ ^($host/)?$part(/$part)*$ ]]; then
@@ -178,8 +185,10 @@ jobs:
           persist-credentials: false
       - name: Keep Docker logins in the job directory
         run: |
-          mkdir -p "$RUNNER_TEMP/docker"
+          umask 077
+          mkdir -p -m 700 "$RUNNER_TEMP/docker"
           printf '{"auths":{"placeholder.invalid":{}}}\n' > "$RUNNER_TEMP/docker/config.json"
+          chmod 600 "$RUNNER_TEMP/docker/config.json"
           if ! DOCKER_CONFIG="$RUNNER_TEMP/docker" docker buildx version; then
             echo "::error::Docker Buildx was not found. Install docker-buildx-plugin system-wide on the runner."
             exit 1
@@ -247,8 +256,13 @@ jobs:
         id: image
         env:
           IMAGE_NAME: ${{ vars.IMAGE_NAME }}
+          HAS_DOCKERHUB_CREDS: ${{ secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' }}
         run: |
           LC_ALL=C
+          if [ "$HAS_DOCKERHUB_CREDS" != "true" ]; then
+            echo "::error::DOCKERHUB_USERNAME and DOCKERHUB_TOKEN secrets must be configured to publish release images."
+            exit 1
+          fi
           host='[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]+)?'
           part='[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*'
           if [[ ! "$IMAGE_NAME" =~ ^($host/)?$part(/$part)*$ ]]; then
@@ -311,8 +325,10 @@ jobs:
           persist-credentials: false
       - name: Keep Docker logins in the job directory
         run: |
-          mkdir -p "$RUNNER_TEMP/docker"
+          umask 077
+          mkdir -p -m 700 "$RUNNER_TEMP/docker"
           printf '{"auths":{"placeholder.invalid":{}}}\n' > "$RUNNER_TEMP/docker/config.json"
+          chmod 600 "$RUNNER_TEMP/docker/config.json"
           if ! DOCKER_CONFIG="$RUNNER_TEMP/docker" docker buildx version; then
             echo "::error::Docker Buildx was not found. Install docker-buildx-plugin system-wide on the runner."
             exit 1

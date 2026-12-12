@@ -51,7 +51,7 @@ In GitHub (**Settings → Secrets and variables → Actions**):
 
 | Event | Jobs | Platforms | Published Docker Hub tags |
 |---|---|---|---|
-| Pull request (repo owner/member/collaborator) or push to `selfhost-docker` | `test`, `docker` | Runner native | None (build & test only) |
+| Pull request (from a branch of this repository opened by owner/member/collaborator) or push to `selfhost-docker` | `test`, `docker` | Runner native | None (build & test only) |
 | Push to `development` | `test`, `publish-edge` | `linux/amd64`, `linux/arm64` | `:edge`, `:sha-<7chars>` (with SBOM & provenance) |
 | Push tag `vX.Y.Z` (`X >= 3`) | `test`, `release` | `linux/amd64`, `linux/arm64` | `:X.Y.Z`, `:X.Y`, `:latest`, `:sha-<7chars>` (with SBOM & provenance) |
 | Push prerelease tag `vX.Y.Z-rc.1` | `test`, `release` | `linux/amd64`, `linux/arm64` | `:X.Y.Z-rc.1`, `:sha-<7chars>` (`:X.Y` and `:latest` do not move) |
