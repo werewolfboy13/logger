@@ -9,10 +9,10 @@
 ## Port status (this branch)
 
 This branch moves Logger from the eris library to discord.js, ahead of a public Docker image
-(`werewolfboy13/logger` on Docker Hub, no login needed). All seven discord.js port steps and the
+(`werewolfboy13/logger` on Docker Hub, no login needed). All seven discord.js port steps, the
 former Patreon features (`/features`, `/ignoreuser`, who-deleted audit lookup, bigger `/archive`,
-and encrypted image logging) are done; the CI/publishing workflow is next before the first public
-image release.
+and encrypted image logging), the Docker/compose setup, and the CI publishing workflow are done.
+Only live test-server verification and tagging the first public image (`v3.4.0`) remain.
 
 | Step | What it covers | Status |
 |---|---|---|
@@ -24,7 +24,7 @@ image release.
 | 6 | Slash commands and `/setup`, new `/reset` and `/status` | Done |
 | 7 | Remove eris | Done |
 | — | Former Patreon features as normal settings | Done |
-| — | Docker image, compose file, setup guide, first release | In progress: Dockerfile, compose files and [setup guide](docs/SELFHOST.md) done; CI & image publishing in progress |
+| — | Docker image, compose file, setup guide, CI & publishing | Done: Dockerfile, compose files, [setup guide](docs/SELFHOST.md), [CI setup](docs/SETUP.md) and workflow done; ready for live check & `v3.4.0` release |
 
 The first usable image is planned after step 6, roughly two to three weeks out (as of
 2026-12-04). The full plan is in [docs/plan/PLAN.md](docs/plan/PLAN.md).
