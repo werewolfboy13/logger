@@ -45,5 +45,11 @@ async function cacheMessage (message, attachments = []) {
   await batchHandler.addItem([message.id, message.author.id, aes.encrypt(storedContent(message.content)), '', sent.toISOString()], attachments)
 }
 
+// Attaches downloaded encrypted images to an already-cached message (no-op if deleted meanwhile).
+async function attachMessageImages (messageID, attachments) {
+  await batchHandler.attachImages(messageID, attachments)
+}
+
 exports.cacheMessage = cacheMessage
+exports.attachMessageImages = attachMessageImages
 exports.createGuild = createGuild

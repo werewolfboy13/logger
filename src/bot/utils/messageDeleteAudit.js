@@ -10,10 +10,15 @@ const MAX_ENTRIES_PER_GUILD = 200
 // and groups repeated deletes by the same moderator against the same author in the same channel into
 // one entry whose `extra.count` increments without changing `entry.id` or `entry.createdTimestamp`.
 //
-// To avoid misattributing a self-delete to an older reused entry:
+// To avoid misattributing a self-delete to an older reused entry while still handling restarts and
+// coalesced rapid deletes:
 // - We track seen `(entryId -> { count, seenAt })` per guild.
-// - A cached entry matches ONLY if its `extra.count` increased since last seen.
-// - An uncached entry matches ONLY if `entry.createdTimestamp` is within `maxAgeMs` of `since`.
+// - A cached entry matches ONLY if its `extra.count > prev.count`, advancing `prev.count` by 1 so
+//   two coalesced deletes that incremented `count` by 2 can each claim one increment in turn.
+// - An uncached entry within `maxAgeMs` of `since` matches and records `count: 1` (claiming one of
+//   the new entry's deletes).
+// - An uncached entry older than `maxAgeMs` is NOT matched, but IS seeded with its current `count`
+//   so any subsequent reuse (`count` increment) is recognized.
 // - Lookups for the same guild are serialized so two concurrent deletes cannot double-claim the same
 //   count increment.
 function createDeleteAuditTracker ({ maxAgeMs = DEFAULT_MAX_AGE_MS, ttlMs = CACHE_TTL_MS, maxEntries = MAX_ENTRIES_PER_GUILD } = {}) {
@@ -67,20 +72,22 @@ function createDeleteAuditTracker ({ maxAgeMs = DEFAULT_MAX_AGE_MS, ttlMs = CACH
       for (const entry of entries) {
         if (String(entry.targetId ?? '') !== String(targetId)) continue
         if (String(channelIdOf(entry) ?? '') !== String(channelId)) continue
-        const count = Number(entry.extra?.count ?? 1)
+        const count = Math.max(1, Number(entry.extra?.count ?? 1))
         const prev = cache.get(entry.id)
         if (prev) {
           if (count > prev.count) {
             cache.delete(entry.id)
-            cache.set(entry.id, { count, seenAt: since })
+            cache.set(entry.id, { count: prev.count + 1, seenAt: since })
             return entry
           }
           continue
         }
         if (Math.abs(since - entry.createdTimestamp) <= maxAgeMs) {
-          cache.set(entry.id, { count, seenAt: since })
+          cache.set(entry.id, { count: 1, seenAt: since })
           return entry
         }
+        // Seed unseen stale entry so subsequent reuses (count increments) are detected.
+        cache.set(entry.id, { count, seenAt: since })
       }
       return null
     })

@@ -64,16 +64,22 @@ function createMessageStore ({ batcher, getMessageById, getMessagesByIds, getMes
     take (ids, wanted = async () => true, { includeAttachments = false } = {}) {
       if (!ids.length) return Promise.resolve([])
       const buffered = new Map()
-      const bufferedAttachments = new Map()
+      const rawBufferedAttachments = new Map()
+      const mayNeedAttachments = includeAttachments !== false
       for (const id of ids) {
         try {
           const row = batcher.getMessage(id)
           if (row) buffered.set(id, row)
         } catch {} // a row that does not decrypt is still forgotten below
-        try {
-          const atts = batcher.getAttachments?.(id)
-          if (atts?.length) bufferedAttachments.set(id, atts)
-        } catch {}
+        if (mayNeedAttachments) {
+          try {
+            // Capture encrypted entries synchronously without decrypting until wantAttachments is true.
+            const raw = batcher.getRawAttachments
+              ? batcher.getRawAttachments(id)
+              : batcher.getAttachments?.(id)
+            if (raw?.length) rawBufferedAttachments.set(id, raw)
+          } catch {}
+        }
       }
       batcher.forget(ids)
 
@@ -89,8 +95,16 @@ function createMessageStore ({ batcher, getMessageById, getMessagesByIds, getMes
         const wantAttachments = typeof includeAttachments === 'function' ? Boolean(await includeAttachments()) : Boolean(includeAttachments)
         if (wantAttachments) {
           for (const [id, row] of found) {
-            if (bufferedAttachments.has(id)) {
-              row.attachments = bufferedAttachments.get(id)
+            if (rawBufferedAttachments.has(id)) {
+              try {
+                const raw = rawBufferedAttachments.get(id)
+                const decrypted = batcher.getRawAttachments && batcher.decryptAttachments
+                  ? batcher.decryptAttachments(raw)
+                  : raw
+                if (decrypted?.length) row.attachments = decrypted
+              } catch (e) {
+                logger.warn(`Decrypting buffered attachments for deleted message ${id} failed: ${e?.message ?? e}`)
+              }
             } else if (getMessageAttachments) {
               try {
                 const atts = await getMessageAttachments(id)

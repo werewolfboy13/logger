@@ -19,14 +19,15 @@ const { poolConfig, ensureTables } = require('../src/miscellaneous/generateDB')
 test('ensureTables creates messages, message_attachments, indexes, guilds, and Phase 1c columns', async () => {
   const queries = []
   await ensureTables({ query: async sql => queries.push(sql) })
-  assert.equal(queries.length, 7)
+  assert.equal(queries.length, 8)
   assert.match(queries[0], /CREATE TABLE IF NOT EXISTS messages\b/)
   assert.match(queries[1], /CREATE INDEX IF NOT EXISTS messages_ts_idx ON messages \(ts\)/)
   assert.match(queries[2], /CREATE TABLE IF NOT EXISTS message_attachments.*ON DELETE CASCADE/)
-  assert.match(queries[3], /CREATE INDEX IF NOT EXISTS message_attachments_message_id_idx ON message_attachments \(message_id\)/)
-  assert.match(queries[4], /CREATE TABLE IF NOT EXISTS guilds\b/)
-  assert.match(queries[5], /ALTER TABLE guilds ADD COLUMN IF NOT EXISTS features JSONB/)
-  assert.match(queries[6], /ALTER TABLE guilds ADD COLUMN IF NOT EXISTS ignored_users TEXT\[\]/)
+  assert.match(queries[3], /ALTER TABLE message_attachments ADD COLUMN IF NOT EXISTS att_index/)
+  assert.match(queries[4], /CREATE UNIQUE INDEX IF NOT EXISTS message_attachments_msg_idx_uniq/)
+  assert.match(queries[5], /CREATE TABLE IF NOT EXISTS guilds\b/)
+  assert.match(queries[6], /ALTER TABLE guilds ADD COLUMN IF NOT EXISTS features JSONB/)
+  assert.match(queries[7], /ALTER TABLE guilds ADD COLUMN IF NOT EXISTS ignored_users TEXT\[\]/)
 })
 
 test('table creation uses the configured database and port, and gives up on a silent host in 10 s', () => {

@@ -242,9 +242,15 @@ test('messageDeleteAudit matches fresh entries and count increments, never misat
 
   const T = 1_700_000_000_000
 
-  // 1. Stale uncached entry (>5s old) is not matched
-  currentEntries = [{ id: 'a1', targetId: 'u1', executor: mod, createdTimestamp: T - 60_000, extra: { channel: { id: 'c1' }, count: 1 } }]
+  // 1. Stale uncached entry (>5s old) is not matched on first observation, but IS seeded
+  currentEntries = [{ id: 'a1', targetId: 'u1', executor: mod, createdTimestamp: T - 60_000, extra: { channel: { id: 'c1' }, count: 2 } }]
   assert.equal(await tracker.findDeleter(guild, { targetId: 'u1', channelId: 'c1', since: T }), null)
+  assert.equal(tracker.cacheSize('g1'), 1, 'unseen stale entry was seeded')
+
+  // 1b. Subsequent increment on that seeded stale entry (2 -> 3) IS matched
+  currentEntries = [{ id: 'a1', targetId: 'u1', executor: mod, createdTimestamp: T - 60_000, extra: { channel: { id: 'c1' }, count: 3 } }]
+  const seededReuse = await tracker.findDeleter(guild, { targetId: 'u1', channelId: 'c1', since: T + 2000 })
+  assert.equal(seededReuse?.executor.id, 'mod1')
 
   // 2. Fresh entry matches (count = 1)
   currentEntries = [{ id: 'a2', targetId: 'u1', executor: mod, createdTimestamp: T - 500, extra: { channel: { id: 'c1' }, count: 1 } }]
@@ -254,10 +260,16 @@ test('messageDeleteAudit matches fresh entries and count increments, never misat
   // 3. Self-delete moments later: same entry still has count = 1 -> NOT matched
   assert.equal(await tracker.findDeleter(guild, { targetId: 'u1', channelId: 'c1', since: T + 1000 }), null)
 
-  // 4. Moderator deletes a second message by u1 in c1: Discord increments count -> 2 (even if entry is now >5s old) -> matched!
-  currentEntries = [{ id: 'a2', targetId: 'u1', executor: mod, createdTimestamp: T - 500, extra: { channel: { id: 'c1' }, count: 2 } }]
-  const second = await tracker.findDeleter(guild, { targetId: 'u1', channelId: 'c1', since: T + 30_000 })
-  assert.equal(second?.executor.id, 'mod1')
+  // 4. Moderator deletes TWO messages rapidly (count jumps 1 -> 3 before either lookup finishes): BOTH concurrent lookups match, third returns null
+  currentEntries = [{ id: 'a2', targetId: 'u1', executor: mod, createdTimestamp: T - 500, extra: { channel: { id: 'c1' }, count: 3 } }]
+  const [rapid1, rapid2, rapid3] = await Promise.all([
+    tracker.findDeleter(guild, { targetId: 'u1', channelId: 'c1', since: T + 30_000 }),
+    tracker.findDeleter(guild, { targetId: 'u1', channelId: 'c1', since: T + 30_010 }),
+    tracker.findDeleter(guild, { targetId: 'u1', channelId: 'c1', since: T + 30_020 })
+  ])
+  assert.equal(rapid1?.executor.id, 'mod1')
+  assert.equal(rapid2?.executor.id, 'mod1')
+  assert.equal(rapid3, null)
 
   // 5. Wrong channel does not match
   currentEntries = [{ id: 'a3', targetId: 'u1', executor: mod, createdTimestamp: T + 31_000, extra: { channel: { id: 'c-other' }, count: 1 } }]
@@ -554,4 +566,250 @@ test('update.js: setGuildFeature, toggleIgnoreUser, clearIgnoredUsers, and reset
     restores.forEach(r => r())
     delete require.cache[updatePath]
   }
+})
+
+// --- Regression tests for Phase 1c round-1 review findings & nits ---
+
+test('quick-delete during image download still logs message text and drops the late-downloaded image', async () => {
+  const aes = {
+    encrypt: v => Buffer.isBuffer(v) ? Buffer.concat([Buffer.from('E'), v]) : `E:${v}`,
+    decrypt: v => Buffer.isBuffer(v) ? v.subarray(1) : v.slice(2)
+  }
+  const batcher = createBatcher({
+    pool: { getPostgresClient: async () => ({ query: async () => {}, release () {} }), query: async () => {} },
+    aes,
+    size: '100',
+    logger: fakeLogger()
+  })
+  const store = createMessageStore({
+    batcher,
+    getMessageById: async () => null,
+    getMessagesByIds: async () => [],
+    deleteMessages: async () => {},
+    logger: fakeLogger()
+  })
+  const client = {
+    user: userOf('bot'),
+    guilds: { cache: new Map([['g1', { id: 'g1', members: { cache: new Map(), fetch: async () => null } }]]) },
+    users: { cache: new Map([['u1', userOf('u1')]]) },
+    guildSettingsCache: {}
+  }
+  global.bot = client
+  client.guildSettingsCache.g1 = new GuildSettings({
+    id: 'g1',
+    owner_id: 'o1',
+    event_logs: { messageDelete: 'log1' },
+    ignored_channels: [],
+    disabled_events: [],
+    features: { imageLogging: true, whoDeleted: false }
+  })
+
+  let releaseDownload
+  const onCreate = messageCreate.createHandler({
+    client,
+    cacheGuild: async () => {},
+    cacheMessage: async msg => batcher.addItem([msg.id, msg.author.id, aes.encrypt(msg.content), '', new Date().toISOString()]),
+    attachImages: (id, atts) => batcher.attachImages(id, atts),
+    downloadImages: () => new Promise(resolve => {
+      releaseDownload = () => resolve([{ filename: 'pic.png', contentType: 'image/png', data: aes.encrypt(Buffer.from([1, 2])) }])
+    }),
+    encrypt: aes.encrypt,
+    env: {}
+  })
+  const sent = []
+  const onDelete = messageDelete.createHandler({ client, cacheGuild: async () => {}, store, send: async pkg => sent.push(pkg), env: {} })
+
+  // Start messageCreate with slow image download; delete fires BEFORE download finishes.
+  const creating = onCreate({
+    id: 'm-ghost',
+    guildId: 'g1',
+    channelId: 'c1',
+    content: 'ghost post',
+    inGuild: () => true,
+    type: 0,
+    member: { id: 'u1' },
+    author: userOf('u1'),
+    attachments: new Map([['a1', { url: 'https://cdn.discordapp.com/a.png' }]])
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  await onDelete({ id: 'm-ghost', guildId: 'g1', channelId: 'c1' })
+  releaseDownload()
+  await creating
+
+  // Text WAS logged despite delete occurring mid-download, and late image was dropped (not buffered).
+  assert.equal(sent.length, 1)
+  assert.match(sent[0].embeds[0].fields[0].value, /ghost post/)
+  assert.equal(batcher.attachmentBytes(), 0)
+})
+
+test('imageAttachments enforces per-message maxTotalBytes, deduplicates filenames, and blocks URL ports/userinfo and dot filenames', async () => {
+  assert.equal(isAllowedCdnUrl('https://cdn.discordapp.com:8443/a.png'), false)
+  assert.equal(isAllowedCdnUrl('https://user:pass@cdn.discordapp.com/a.png'), false)
+  assert.equal(sanitizeFilename('..'), 'image.png')
+  assert.equal(sanitizeFilename('.'), 'image.png')
+
+  const sixBytes = Buffer.alloc(6, 1)
+  const atts = new Map([
+    ['a1', { url: 'https://cdn.discordapp.com/1.png', name: 'image.png', contentType: 'image/png', size: 6 }],
+    ['a2', { url: 'https://cdn.discordapp.com/2.png', name: 'image.png', contentType: 'image/png', size: 6 }],
+    ['a3', { url: 'https://cdn.discordapp.com/3.png', name: 'image.png', contentType: 'image/png', size: 3 }]
+  ])
+  const out = await downloadImageAttachments({ id: 'm1', attachments: atts }, {
+    maxBytes: 8,
+    maxTotalBytes: 9,
+    encrypt: buf => buf,
+    fetchFn: async url => ({ ok: true, arrayBuffer: async () => url.includes('3.png') ? Buffer.alloc(3, 2) : sixBytes }),
+    logger: fakeLogger()
+  })
+  // a1 (6B) fits; a2 (6B) would exceed 9B total so skipped; a3 (3B) fits (total 9B) and gets deduplicated name image_2.png!
+  assert.equal(out.length, 2)
+  assert.deepEqual(out.map(a => a.filename), ['image.png', 'image_2.png'])
+})
+
+test('webhooksender retries without files on HTTP 413 / code 40005 instead of dropping the embed', async () => {
+  const { createSender } = require('../src/bot/modules/webhooksender')
+  const posts = []
+  const client = {
+    user: userOf('bot'),
+    guilds: { cache: new Map([['g1', { id: 'g1', memberCount: 5 }]]) },
+    channels: { cache: new Map([['log1', { id: 'log1', permissionsFor: () => ALL_PERMS }]]) },
+    guildSettingsCache: { g1: { getEventByName: () => 'log1', eventIsDisabled: () => false } },
+    rest: {
+      post: async (route, opts) => {
+        posts.push(opts)
+        if (opts.files?.length) throw Object.assign(new Error('Request entity too large'), { code: 40005, status: 413 })
+      }
+    }
+  }
+  const send = createSender({
+    client,
+    webhookCache: { getWebhook: async () => 'wh1|tok1', deleteWebhook: async () => {} },
+    ensureWebhook: async () => null,
+    confirmLogChannel: async () => null,
+    cacheGuild: async () => {},
+    logger: fakeLogger(),
+    stats: { incrementGuild () {}, incrementEvent () {}, incrementMisc () {} },
+    busy: () => false
+  })
+  await send({
+    guildID: 'g1',
+    eventName: 'messageDelete',
+    embeds: [{ description: 'deleted text', image: { url: 'attachment://huge.png' } }],
+    files: [{ name: 'huge.png', data: Buffer.alloc(10) }]
+  })
+  assert.equal(posts.length, 2)
+  assert.equal(posts[1].files, undefined)
+  assert.equal(posts[1].body.embeds[0].image, undefined)
+  assert.equal(posts[1].body.embeds[0].description, 'deleted text')
+})
+
+test('messageDeleteBulk filters out ignored users while still removing their messages from storage', async () => {
+  const bulkMod = require('../src/bot/events/messageDeleteBulk')
+  const client = {
+    user: userOf('bot'),
+    users: { cache: new Map([['u-ok', userOf('u-ok')], ['u-ign', userOf('u-ign')]]) },
+    guildSettingsCache: {}
+  }
+  global.bot = client
+  client.guildSettingsCache.g1 = new GuildSettings({
+    id: 'g1',
+    owner_id: 'o1',
+    event_logs: { messageDeleteBulk: 'log1' },
+    ignored_channels: [],
+    disabled_events: [],
+    ignored_users: ['u-ign'],
+    features: { ignoreUsers: true }
+  })
+
+  // Mix of ignored and normal user -> only normal user appears in the attached file
+  const sent = []
+  const h = bulkMod.createHandler({
+    client,
+    cacheGuild: async () => {},
+    store: {
+      take: async () => [
+        { id: '1', author_id: 'u-ign', content: 'secret ignored', ts: 1000 },
+        { id: '2', author_id: 'u-ok', content: 'normal msg', ts: 2000 }
+      ]
+    },
+    send: async pkg => { await pkg.prepare(pkg); sent.push(pkg) },
+    env: {},
+    logger: fakeLogger()
+  })
+  await h(new Map([['1', {}], ['2', {}]]), { id: 'c1', guildId: 'g1' })
+  assert.equal(sent.length, 1)
+  assert.match(sent[0].embeds[0].description, /\*\*1\*\* message\(s\)/)
+  const fileText = sent[0].files[0].data.toString('utf8')
+  assert.match(fileText, /normal msg/)
+  assert.doesNotMatch(fileText, /secret ignored/)
+
+  // Only ignored users -> nothing sent at all
+  const sentEmpty = []
+  const hEmpty = bulkMod.createHandler({
+    client,
+    cacheGuild: async () => {},
+    store: { take: async () => [{ id: '1', author_id: 'u-ign', content: 'secret', ts: 1000 }] },
+    send: async pkg => sentEmpty.push(pkg),
+    env: {},
+    logger: fakeLogger()
+  })
+  await hEmpty(new Map([['1', {}]]), { id: 'c1', guildId: 'g1' })
+  assert.equal(sentEmpty.length, 0)
+})
+
+test('/archive handles attachment HTTP 413 / 40005 gracefully instead of leaving progress stuck', async () => {
+  const edits = []
+  let calls = 0
+  const interaction = {
+    id: 'int-413',
+    guildId: 'g1',
+    channelId: 'c1',
+    user: userOf('u1'),
+    channel: {
+      id: 'c1',
+      messages: {
+        fetch: async () => new Map([['1', { id: '1', author: userOf('u1'), createdTimestamp: Date.now(), content: 'hi', embeds: [], attachments: { first: () => null }, applicationId: null }]])
+      }
+    },
+    options: { getInteger: () => 5 },
+    deferReply: async () => {},
+    editReply: async payload => {
+      calls++
+      if (calls === 1 && payload.files) throw Object.assign(new Error('Request entity too large'), { code: 40005, status: 413 })
+      edits.push(payload)
+    }
+  }
+  await archiveCmd.func(interaction, { client: { user: userOf('bot') }, env: {}, logger: fakeLogger() })
+  assert.equal(edits.length, 1)
+  assert.equal(edits[0].content, null)
+  assert.equal(edits[0].embeds[0].title, 'Error')
+  assert.match(edits[0].embeds[0].description, /too large/)
+})
+
+test('storedMessages does not decrypt buffered attachments when includeAttachments is false or wanted() is false', async () => {
+  let decrypts = 0
+  const aes = {
+    encrypt: v => v,
+    decrypt: v => { if (Buffer.isBuffer(v)) decrypts++; return v }
+  }
+  const batcher = createBatcher({
+    pool: { getPostgresClient: async () => ({ query: async () => {}, release () {} }) },
+    aes,
+    size: '100',
+    logger: fakeLogger()
+  })
+  const store = createMessageStore({
+    batcher,
+    getMessageById: async () => null,
+    getMessagesByIds: async () => [],
+    deleteMessages: async () => {},
+    logger: fakeLogger()
+  })
+  await batcher.addItem(['m1', 'u1', 'txt', '', new Date().toISOString()], [{ filename: 'a.png', contentType: 'image/png', data: Buffer.from([1]) }])
+  await store.take(['m1'], async () => true, { includeAttachments: false })
+  assert.equal(decrypts, 0)
+
+  await batcher.addItem(['m2', 'u1', 'txt', '', new Date().toISOString()], [{ filename: 'a.png', contentType: 'image/png', data: Buffer.from([1]) }])
+  await store.take(['m2'], async () => false, { includeAttachments: true })
+  assert.equal(decrypts, 0)
 })

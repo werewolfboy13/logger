@@ -1,6 +1,6 @@
 const format = require('pg-format')
 
-const INSERT_ATTACHMENT_SQL = 'INSERT INTO message_attachments (message_id, filename, content_type, data) SELECT $1, $2, $3, $4 WHERE EXISTS (SELECT 1 FROM messages WHERE id = $1)'
+const INSERT_ATTACHMENT_SQL = 'INSERT INTO message_attachments (message_id, att_index, filename, content_type, data) SELECT $1, $2, $3, $4, $5 WHERE EXISTS (SELECT 1 FROM messages WHERE id = $1) ON CONFLICT (message_id, att_index) DO NOTHING'
 
 // Messages are buffered in memory and written to Postgres in batches. flush() writes whatever is
 // buffered; the bot calls it every minute and on shutdown, so a quiet server's messages do not wait
@@ -117,7 +117,10 @@ function createBatcher ({
         for (const row of rows) {
           const list = batchAttachments.get(row[0])
           if (list?.length) {
-            for (const att of list) attachmentEntries.push([row[0], att.filename, att.contentType, att.data])
+            for (let idx = 0; idx < list.length; idx++) {
+              const att = list[idx]
+              attachmentEntries.push([row[0], idx, att.filename, att.contentType, att.data])
+            }
           }
         }
         const insertMessagesSql = format('INSERT INTO messages (id, author_id, content, attachment_b64, ts) VALUES %L ON CONFLICT DO NOTHING', rows)
@@ -209,8 +212,9 @@ function createBatcher ({
     }
   }
 
-  // Decrypted image attachments held in memory for a buffered or in-flight message, or null if none.
-  function getAttachments (messageID) {
+  // Raw encrypted attachments held in memory for a buffered or in-flight message, or null if none.
+  // Allows callers to capture them synchronously before forget() and decrypt lazily only if needed.
+  function getRawAttachments (messageID) {
     if (isForgotten(messageID)) return null
     let list = pendingAttachments.get(messageID)
     if (!list) {
@@ -219,12 +223,49 @@ function createBatcher ({
         if (list) break
       }
     }
+    return list?.length ? list : null
+  }
+
+  function decryptAttachments (list) {
     if (!list?.length) return null
     return list.map(a => ({
       name: a.filename,
       contentType: a.contentType,
       data: aes.decrypt(a.data)
     }))
+  }
+
+  // Decrypted image attachments held in memory for a buffered or in-flight message, or null if none.
+  function getAttachments (messageID) {
+    return decryptAttachments(getRawAttachments(messageID))
+  }
+
+  // Attaches downloaded encrypted images to a message that was already buffered by addItem().
+  // - If the message was deleted meanwhile (forgotten): dropped immediately.
+  // - If still buffered in memory: stored in pendingAttachments for the next transactional flush.
+  // - If already flushed (or in flight to Postgres): waits for in-flight write, re-checks forgotten,
+  //   then inserts into message_attachments (WHERE EXISTS guards against concurrent delete).
+  async function attachImages (messageID, attachments) {
+    if (!attachments?.length || isForgotten(messageID)) return
+    if (isBuffered(messageID)) {
+      setPendingAttachments(messageID, attachments)
+      return
+    }
+    const status = await settled(messageID)
+    if (status === 'forgotten') return
+    if (status === 'buffered') {
+      setPendingAttachments(messageID, attachments)
+      return
+    }
+    for (let idx = 0; idx < attachments.length; idx++) {
+      if (isForgotten(messageID)) return
+      const att = attachments[idx]
+      try {
+        await pool.query(INSERT_ATTACHMENT_SQL, [messageID, idx, att.filename, att.contentType, att.data])
+      } catch (e) {
+        logger.warn(`Saving image attachment for message ${messageID} failed: ${e?.message ?? e}`)
+      }
+    }
   }
 
   // Changes a message's text in memory. content: already in stored form (messageText.storedContent).
@@ -296,7 +337,10 @@ function createBatcher ({
     submitBatch,
     flush,
     getMessage,
+    getRawAttachments,
+    decryptAttachments,
     getAttachments,
+    attachImages,
     updateMessage,
     forget,
     settled,

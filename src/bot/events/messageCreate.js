@@ -15,6 +15,7 @@ function createHandler ({
   client,
   cacheGuild,
   cacheMessage,
+  attachImages = null,
   downloadImages = downloadImageAttachments,
   encrypt = null,
   env = process.env,
@@ -30,19 +31,21 @@ function createHandler ({
     if (settings.isUserIgnored?.(message.author.id, env)) return
     if (message.author.bot && !settings.isLogBots()) return
 
-    let attachments = []
+    // Buffer the message text BEFORE downloading images so a quick delete during CDN fetch
+    // still logs the message text instead of losing the whole delete log.
+    await cacheMessage(message)
+
     if (settings.isFeatureEnabled?.('imageLogging', env) && message.attachments?.size > 0) {
       const encryptBuf = encrypt ?? require('../../db/aes').encrypt
-      attachments = await downloadImages(message, {
+      const attachments = await downloadImages(message, {
         maxBytes: imageLogMaxBytes(env, logger),
         encrypt: encryptBuf,
         logger
       })
-    }
-    if (attachments.length) {
-      await cacheMessage(message, attachments)
-    } else {
-      await cacheMessage(message)
+      if (attachments.length) {
+        const attach = attachImages ?? require('../../db/interfaces/postgres/create').attachMessageImages
+        await attach(message.id, attachments)
+      }
     }
   }
 }
@@ -56,6 +59,7 @@ module.exports = {
       client: global.bot,
       cacheGuild: require('../utils/cacheGuild'),
       cacheMessage: require('../../db/interfaces/postgres/create').cacheMessage,
+      attachImages: require('../../db/interfaces/postgres/create').attachMessageImages,
       logger: global.logger
     })
     return handler(...args)

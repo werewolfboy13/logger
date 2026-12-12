@@ -127,20 +127,39 @@ module.exports = {
       return
     }
 
-    await interaction.editReply({
-      content: null,
-      embeds: [{
-        title: 'Success',
-        description: `Archived ${archivable.length} messages`,
-        thumbnail: { url: avatarOf(interaction.user, 64) },
-        color: EMBED_COLORS.GREEN,
-        footer: getEmbedFooter(client.user),
-        author: getAuthorField(interaction.user)
-      }],
-      files: [{
-        attachment: Buffer.from(pasteString || 'No messages were able to be archived', 'utf8'),
-        name: 'archive.txt'
-      }]
-    })
+    const attachment = Buffer.from(pasteString || 'No messages were able to be archived', 'utf8')
+    try {
+      await interaction.editReply({
+        content: null,
+        embeds: [{
+          title: 'Success',
+          description: `Archived ${archivable.length} messages`,
+          thumbnail: { url: avatarOf(interaction.user, 64) },
+          color: EMBED_COLORS.GREEN,
+          footer: getEmbedFooter(client.user),
+          author: getAuthorField(interaction.user)
+        }],
+        files: [{
+          attachment,
+          name: 'archive.txt'
+        }]
+      })
+    } catch (e) {
+      logger?.error?.('Failed to attach archive file:', e)
+      const tooLarge = e?.code === 40005 || e?.status === 413
+      await interaction.editReply({
+        content: null,
+        embeds: [{
+          title: 'Error',
+          description: tooLarge
+            ? `The archive (${archivable.length} messages, ${(attachment.length / (1024 * 1024)).toFixed(1)} MB) is too large to upload as a Discord attachment. Try a smaller amount or configure a paste server.`
+            : 'Failed to upload the archive attachment. Please try again.',
+          thumbnail: { url: avatarOf(interaction.user, 64) },
+          color: EMBED_COLORS.RED,
+          footer: getEmbedFooter(client.user),
+          author: getAuthorField(interaction.user)
+        }]
+      })
+    }
   }
 }

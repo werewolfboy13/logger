@@ -4,11 +4,17 @@ const ALLOWED_CDN_HOSTS = new Set(['cdn.discordapp.com', 'media.discordapp.net']
 const ALLOWED_MIME_TYPES = new Set(['image/png', 'image/jpeg', 'image/jpg', 'image/gif', 'image/webp', 'image/avif'])
 const ALLOWED_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.avif'])
 const MAX_ATTACHMENTS_PER_MESSAGE = 10
+// Leave headroom under Discord's 10 MB standard webhook upload cap for embed JSON and multipart framing.
+const DEFAULT_MAX_TOTAL_BYTES = 9 * 1024 * 1024
 
 function isAllowedCdnUrl (rawUrl) {
   try {
     const parsed = new URL(rawUrl)
-    return parsed.protocol === 'https:' && ALLOWED_CDN_HOSTS.has(parsed.hostname)
+    return parsed.protocol === 'https:' &&
+      ALLOWED_CDN_HOSTS.has(parsed.hostname) &&
+      !parsed.port &&
+      !parsed.username &&
+      !parsed.password
   } catch {
     return false
   }
@@ -35,7 +41,22 @@ function inferContentType (att) {
 
 function sanitizeFilename (name, fallback = 'image.png') {
   const base = path.basename(String(name || fallback)).replace(/[^\w.-]/g, '_').slice(0, 120)
-  return base || fallback
+  if (!base || /^\.+$/.test(base)) return fallback
+  return base
+}
+
+function uniqueFilename (name, used) {
+  if (!used.has(name)) {
+    used.add(name)
+    return name
+  }
+  const ext = path.extname(name)
+  const stem = ext ? name.slice(0, -ext.length) : name
+  let n = 2
+  while (used.has(`${stem}_${n}${ext}`)) n++
+  const deduped = `${stem}_${n}${ext}`
+  used.add(deduped)
+  return deduped
 }
 
 // Reads a fetch Response up to `maxBytes`, aborting early if the stream exceeds the cap.
@@ -65,10 +86,12 @@ async function readBoundedBuffer (res, maxBytes) {
   return buf.length > maxBytes ? null : buf
 }
 
-// Downloads image attachments from Discord's CDN (within `maxBytes` each) and encrypts each buffer.
-// Network errors, non-200 responses, oversized files, and non-Discord URLs are skipped cleanly.
+// Downloads image attachments from Discord's CDN concurrently (within `maxBytes` per image and
+// `maxTotalBytes` per message) and encrypts each buffer. Network errors, non-200 responses,
+// oversized files, and non-Discord URLs are skipped cleanly.
 async function downloadImageAttachments (message, {
   maxBytes,
+  maxTotalBytes = Math.min(maxBytes, DEFAULT_MAX_TOTAL_BYTES),
   encrypt,
   fetchFn = globalThis.fetch,
   logger = console,
@@ -77,37 +100,58 @@ async function downloadImageAttachments (message, {
   const rawList = [...(message.attachments?.values?.() ?? [])]
   if (!rawList.length) return []
 
-  const results = []
-  for (const att of rawList.slice(0, MAX_ATTACHMENTS_PER_MESSAGE)) {
-    if (!isImageAttachment(att)) continue
-    if (!isAllowedCdnUrl(att.url)) continue
-    if (typeof att.size === 'number' && att.size > maxBytes) continue
+  const candidates = rawList
+    .slice(0, MAX_ATTACHMENTS_PER_MESSAGE)
+    .filter(att => isImageAttachment(att) && isAllowedCdnUrl(att.url) && (typeof att.size !== 'number' || att.size <= maxBytes))
+  if (!candidates.length) return []
 
+  const downloaded = await Promise.all(candidates.map(async att => {
     try {
       const res = await fetchFn(att.url, {
         redirect: 'error',
         signal: AbortSignal.timeout(timeoutMs)
       })
-      if (!res?.ok) continue
+      if (!res?.ok) {
+        await res?.body?.cancel?.().catch(() => {})
+        return null
+      }
       const buf = await readBoundedBuffer(res, maxBytes)
-      if (!buf || !buf.length) continue
-      results.push({
-        filename: sanitizeFilename(att.name ?? att.filename),
+      if (!buf || !buf.length) return null
+      return {
+        rawName: sanitizeFilename(att.name ?? att.filename),
         contentType: inferContentType(att),
-        data: encrypt(buf)
-      })
+        rawSize: buf.length,
+        buf
+      }
     } catch (e) {
       logger?.warn?.(`Failed to download image attachment for message ${message.id}: ${e?.message ?? e}`)
+      return null
     }
+  }))
+
+  const usedNames = new Set()
+  const results = []
+  let totalRawBytes = 0
+  for (const item of downloaded) {
+    if (!item) continue
+    if (totalRawBytes + item.rawSize > maxTotalBytes) continue
+    totalRawBytes += item.rawSize
+    results.push({
+      filename: uniqueFilename(item.rawName, usedNames),
+      contentType: item.contentType,
+      data: encrypt(item.buf)
+    })
   }
   return results
 }
 
 module.exports = {
   ALLOWED_CDN_HOSTS,
+  DEFAULT_MAX_TOTAL_BYTES,
   isAllowedCdnUrl,
   isImageAttachment,
   sanitizeFilename,
+  uniqueFilename,
   readBoundedBuffer,
   downloadImageAttachments
 }

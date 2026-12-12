@@ -7,6 +7,7 @@ const { createBulkQueue } = require('./bulkqueue')
 const { createWebhookCacher } = require('./guildWebhookCacher')
 
 const UNKNOWN_WEBHOOK = 10015
+const PAYLOAD_TOO_LARGE = 40005
 const DEFAULT_COLOR = 3553599
 
 // Events counted per guild but not per event name.
@@ -64,6 +65,19 @@ function createSender ({
         } catch (err) {
           logger.warn(`A ${ctx.eventName} log for ${ctx.guild.id} was not sent: replacing a deleted webhook failed: ${err?.message ?? err}`)
         }
+        return
+      }
+      if ((e?.code === PAYLOAD_TOO_LARGE || e?.status === 413) && ctx.files?.length) {
+        // Attachments exceeded Discord's upload limit: resend the embed without files so text is not lost.
+        logger.warn(`A ${ctx.eventName} log for ${ctx.guild.id} had attachments too large for Discord; resending without files.`)
+        const strippedEmbeds = embeds.map(em => {
+          if (em.image?.url?.startsWith('attachment://')) {
+            const { image, ...rest } = em
+            return rest
+          }
+          return em
+        })
+        await deliver(hook, strippedEmbeds, { ...ctx, files: undefined }, retried)
         return
       }
       // Only the code and text: the error's URL holds the webhook token.

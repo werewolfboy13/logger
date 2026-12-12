@@ -19,16 +19,18 @@ function createHandler ({ client, cacheGuild, store, send, paste, env = process.
       const settings = client.guildSettingsCache[guildId]
       return logsEvent(settings, 'messageDeleteBulk') && !isIgnoredChannel(settings, channel?.id, channel)
     })
-    if (!stored.length) return
+    const settings = client.guildSettingsCache[guildId]
+    const visible = stored.filter(m => !settings?.isUserIgnored?.(m.author_id, env))
+    if (!visible.length) return
 
     // Plain text, as typed: stored text is Markdown escaped for embeds.
-    const text = stored.map(m => {
+    const text = visible.map(m => {
       const user = client.users.cache.get(m.author_id)
       return `${user ? formatUser(user) : 'Unknown user'} (${m.author_id}) | ${new Date(Number(m.ts)).toUTCString()}: ${plainContent(m.content)}`
     }).join('\r\n')
 
     const embed = {
-      description: `**${stored.length}** message(s) were deleted and known in cache`,
+      description: `**${visible.length}** message(s) were deleted and known in cache`,
       color: 15550861
     }
     // Runs inside the sender once it has a webhook to deliver to, so nothing is uploaded for a log that
