@@ -114,11 +114,9 @@ through `<`, and Windows PowerShell 5.1's `>` corrupts them.
    ```
 
    For the one-server form you can instead set `INIT_COMMANDS_GUILD_ID` in `.env` and leave out the
-   `-e`. Server scope also registers the owner-only commands; global scope doesn't. Either way, check
-   that the output ends with "Globally set N slash commands successfully" or "Guild set N slash
-   commands successfully": the script exits without an error code even when Discord refuses the
-   commands (for example with an empty or wrong server ID). Don't use the script's `--guild-id`
-   option: it is ignored for now.
+   `-e`, or pass `--guild-id YOUR_SERVER_ID`. Server scope also registers the owner-only commands;
+   global scope doesn't. A successful run prints `Registered N global slash command(s) successfully.`
+   or `Registered N guild slash command(s) successfully.` and exits 0; failures exit non-zero.
 
 7. In your server, run `/setup` in the channel that should receive the logs.
 

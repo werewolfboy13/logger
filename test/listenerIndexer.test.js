@@ -29,7 +29,7 @@ test('a server log without settingsName is an error', () => {
   fs.rmSync(dir, { recursive: true })
 })
 
-test('the real events folder loads: the ported events register, the rest are skipped', () => {
+test('the real events folder loads: every event file is ported to discord.js', () => {
   process.env.AES_KEY = process.env.AES_KEY || 'test-key'
   const { ported, skipped } = listenerIndexer()
   const { Events } = require('discord.js')
@@ -43,7 +43,8 @@ test('the real events folder loads: the ported events register, the rest are ski
     Events.ChannelUpdate, Events.GuildUpdate,
     // one file per stored setting: voiceChannelJoin, voiceChannelLeave, voiceChannelSwitch, voiceStateUpdate
     Events.VoiceStateUpdate, Events.VoiceStateUpdate, Events.VoiceStateUpdate, Events.VoiceStateUpdate,
-    Events.GuildEmojiCreate, Events.GuildEmojiDelete, Events.GuildEmojiUpdate
+    Events.GuildEmojiCreate, Events.GuildEmojiDelete, Events.GuildEmojiUpdate,
+    Events.InteractionCreate
   ].sort())
-  assert.ok(skipped.length > 0)
+  assert.deepEqual(skipped, [])
 })

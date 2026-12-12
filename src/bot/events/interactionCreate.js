@@ -1,142 +1,220 @@
 const fs = require('fs')
 const path = require('path')
-const Eris = require('eris')
+const { Events, MessageFlags } = require('discord.js')
+const { isCreator } = require('../config')
 const { EMBED_COLORS } = require('../utils/constants')
 const { getEmbedFooter, getAuthorField } = require('../utils/embeds')
-const { NewsThreadChannel, PrivateThreadChannel, PublicThreadChannel } = require('eris')
+const { formatUser, avatarOf } = require('../utils/formatUser')
+const { missingPerms } = require('../utils/permissions')
+const defaultCacheGuild = require('../utils/cacheGuild')
 
-let slashCommands = fs.readdirSync(path.resolve('src', 'bot', 'slashcommands')).map(filename => {
-  return require(path.resolve('src', 'bot', 'slashcommands', filename))
-})
+const COMMANDS_DIR = path.join(__dirname, '..', 'slashcommands')
 
-const waitingCustomIDs = new Map()
-const waitingTimeouts = new Map()
+function loadCommands (dir = COMMANDS_DIR, reload = false) {
+  const files = fs.readdirSync(dir).filter(f => f.endsWith('.js')).sort()
+  return files.map(filename => {
+    const full = path.join(dir, filename)
+    if (reload) delete require.cache[require.resolve(full)]
+    return require(full)
+  })
+}
 
-module.exports = {
-  name: 'interactionCreate',
-  type: 'on',
-  handle (interaction) {
-    return new Promise((resolve, reject) => { // why use a promise? awaitCustomID and handle are still sync and can share the timeout/callback maps nicely?
-      if (interaction.applicationID !== global.bot.user.id) {
-        resolve()
-      }
-      if (interaction instanceof Eris.ComponentInteraction) {
-        if (interaction.data.custom_id && waitingCustomIDs.has(interaction.data.custom_id)) {
-          if (interaction.member.user.id === waitingCustomIDs.get(interaction.data.custom_id).userID) {
-            interaction.acknowledge().catch(() => {}).then(() => {
-              waitingCustomIDs.get(interaction.data.custom_id).run(interaction)
-              resolve()
-            })
-          }
-        }
-      } else if (interaction instanceof Eris.CommandInteraction) {
-        const channel = global.bot.getChannel(interaction.channel.id)
-        if (!channel || channel instanceof Eris.VoiceChannel) return // no need to check send messages because replies are made using webhooks
-        if (interaction.data.name === 'reloadinteractions' && interaction.member.user.id === process.env.CREATOR_IDS) {
-          fs.readdirSync(path.resolve('src', 'bot', 'slashcommands')).forEach(filename => {
-            delete require.cache[require.resolve(path.resolve('src', 'bot', 'slashcommands', filename))]
-          })
-          slashCommands = fs.readdirSync(path.resolve('src', 'bot', 'slashcommands')).map(filename => {
-            return require(path.resolve('src', 'bot', 'slashcommands', filename))
-          })
-          interaction.createMessage({ content: '🆗 reloaded slash commands', flags: Eris.Constants.MessageFlags.EPHEMERAL }).catch(() => {})
-          resolve()
-        }
-        const command = slashCommands.find(c => c.name === interaction.data.name)
-        if (command) {
-          if (command?.type === 'creator' && interaction.member.user.id !== process.env.CREATOR_IDS) {
-            return
-          }
-          if (command.noThread && (interaction.channel instanceof NewsThreadChannel || interaction.channel instanceof PrivateThreadChannel || interaction.channel instanceof PublicThreadChannel)) {
-            interaction.createMessage({
-              embeds: [{
-                title: 'Unable to run',
-                color: EMBED_COLORS.YELLOW_ORANGE,
-                description: `__${command.name}__ cannot be ran in a thread.`,
-                footer: getEmbedFooter(global.bot.user),
-                author: getAuthorField(interaction.member.user),
-                thumbnail: {
-                  url: interaction.member.user.dynamicAvatarURL(null, 64)
-                }
-              }],
-              flags: Eris.Constants.MessageFlags.EPHEMERAL
-            }).catch(() => {})
-            return
-          }
-          if (command.userPerms && command.userPerms.length !== 0) {
-            const userChannelPerms = interaction.channel.permissionsOf(interaction.member.user.id).json
-            const missingPermissions = command.userPerms.filter(bpName => !userChannelPerms[bpName])
-            if (missingPermissions.length !== 0) {
-              interaction.createMessage({
-                embeds: [{
-                  title: 'Missing Permissions',
-                  color: EMBED_COLORS.YELLOW_ORANGE,
-                  description: `You are missing the following permissions to run ${command.name}: ${missingPermissions.map(perm => `\`${perm}\``).join(', ')}`,
-                  footer: getEmbedFooter(global.bot.user),
-                  author: getAuthorField(interaction.member.user),
-                  thumbnail: {
-                    url: interaction.member.user.dynamicAvatarURL(null, 64)
-                  }
-                }],
-                flags: Eris.Constants.MessageFlags.EPHEMERAL
-              }).catch(() => {})
-              return
-            }
-          }
-          if (command.botPerms && command.botPerms.length !== 0) {
-            const botChannelPermissions = interaction.channel.permissionsOf(global.bot.user.id).json
-            const missingPermissions = command.botPerms.filter(bpName => !botChannelPermissions[bpName])
-            if (missingPermissions.length !== 0) {
-              interaction.createMessage({
-                embeds: [{
-                  title: 'Bot Missing Permissions',
-                  color: EMBED_COLORS.YELLOW_ORANGE,
-                  description: `I need the following permissions to run ${command.name}: ${missingPermissions.map(perm => `\`${perm}\``).join(', ')}`,
-                  footer: getEmbedFooter(global.bot.user),
-                  author: getAuthorField(interaction.member.user),
-                  thumbnail: {
-                    url: global.bot.user.dynamicAvatarURL(null, 64)
-                  }
-                }],
-                flags: Eris.Constants.MessageFlags.EPHEMERAL
-              }).catch(() => {})
-              return
-            }
-          }
-          const guild = global.bot.guilds.get(interaction.guildID)
-          if (guild) {
-            global.logger.info(`${interaction.member.username}#${interaction.member.discriminator} (${interaction.member.id}) in ${interaction.channel.id} sent /${command.name}. The guild is called "${guild.name}", owned by ${guild.ownerID} and has ${guild.memberCount} members.`)
-            try {
-              command.func(interaction)
-            } catch (commandError) {
-              global.logger.error(commandError) // we do want this to reach sentry if failed
-              resolve() // it hurts to use a promise like this
-            }
-          } else {
-            global.logger.warn('Interaction was used but the guild ID sent is not in cache!')
-          }
-        }
-      }
-    })
-  },
-  awaitCustomID (id, userIDToLock) {
+// Tracks pending component interactions (select menus, confirmation buttons) locked to one user.
+// Each waiter accepts one customId or an array of customIds (e.g. Confirm + Cancel) and cleans up
+// all of them as soon as any one matches, times out, or clearPending() runs.
+function createComponentWaiter () {
+  const pending = new Map() // customId -> entry
+
+  function removeEntry (entry) {
+    if (entry.timer) clearTimeout(entry.timer)
+    for (const id of entry.ids) {
+      if (pending.get(id) === entry) pending.delete(id)
+    }
+  }
+
+  function awaitComponent (customIds, userId, timeoutMs = 60000) {
+    const ids = Array.isArray(customIds) ? customIds : [customIds]
     return new Promise((resolve, reject) => {
-      waitingTimeouts.set(id, setTimeout(() => {
-        waitingCustomIDs.delete(id)
-        waitingTimeouts.delete(id)
-        reject(new Error(`Custom ID ${id} did not receive a response.`))
-      }, 60000))
-      waitingCustomIDs.set(id, {
-        userID: userIDToLock,
-        run: (...toReturn) => {
-          if (waitingTimeouts.has(id)) {
-            clearTimeout(waitingTimeouts.get(id))
-            waitingTimeouts.delete(id)
-            waitingCustomIDs.delete(id)
-          }
-          resolve(...toReturn)
-        }
-      })
+      const entry = { ids, userId, resolve, reject, timer: null }
+      entry.timer = setTimeout(() => {
+        removeEntry(entry)
+        reject(new Error(`Component ${ids.join(', ')} did not receive a response.`))
+      }, timeoutMs)
+      entry.timer.unref?.()
+      for (const id of ids) {
+        const previous = pending.get(id)
+        if (previous) removeEntry(previous)
+        pending.set(id, entry)
+      }
     })
+  }
+
+  function match (customId) {
+    return pending.get(customId) ?? null
+  }
+
+  function consume (entry, interaction) {
+    removeEntry(entry)
+    entry.resolve(interaction)
+  }
+
+  function clearPending () {
+    for (const entry of new Set(pending.values())) {
+      removeEntry(entry)
+      entry.reject(new Error('Component waiter cleared.'))
+    }
+  }
+
+  return { awaitComponent, match, consume, clearPending, size: () => pending.size }
+}
+
+const defaultWaiter = createComponentWaiter()
+
+async function safeEphemeralReply (interaction, payload) {
+  const body = typeof payload === 'string'
+    ? { content: payload, flags: MessageFlags.Ephemeral }
+    : { ...payload, flags: MessageFlags.Ephemeral }
+  try {
+    if (interaction.replied || interaction.deferred) {
+      await interaction.followUp(body)
+    } else {
+      await interaction.reply(body)
+    }
+  } catch {}
+}
+
+function createHandler ({
+  client,
+  logger,
+  env = process.env,
+  commands = null,
+  reloadCommands = () => loadCommands(COMMANDS_DIR, true),
+  waiter = defaultWaiter,
+  cacheGuild = defaultCacheGuild
+}) {
+  let slashCommands = commands ?? loadCommands()
+
+  return async function handleInteraction (interaction) {
+    const appId = client.application?.id ?? client.user?.id
+    if (appId && interaction.applicationId && interaction.applicationId !== appId) return
+
+    if (interaction.isMessageComponent?.()) {
+      const entry = waiter.match(interaction.customId)
+      if (!entry) {
+        await safeEphemeralReply(interaction, 'This menu or button has expired. Please run the command again.')
+        return
+      }
+      if (interaction.user.id !== entry.userId) {
+        await safeEphemeralReply(interaction, 'Only the person who ran this command can use this.')
+        return
+      }
+      waiter.consume(entry, interaction)
+      return
+    }
+
+    if (!interaction.isChatInputCommand?.()) return
+
+    if (!interaction.inGuild?.() || !interaction.guild) {
+      await safeEphemeralReply(interaction, 'Logger commands can only be used in a server.')
+      return
+    }
+
+    if (interaction.commandName === 'reloadinteractions') {
+      if (!isCreator(interaction.user.id, env)) {
+        await safeEphemeralReply(interaction, 'This command is only available to the bot owner.')
+        return
+      }
+      slashCommands = reloadCommands()
+      await safeEphemeralReply(interaction, 'Reloaded slash commands.')
+      return
+    }
+
+    const command = slashCommands.find(c => c.name === interaction.commandName)
+    if (!command) return
+
+    if (command.type === 'creator' && !isCreator(interaction.user.id, env)) {
+      await safeEphemeralReply(interaction, 'This command is only available to the bot owner.')
+      return
+    }
+
+    if (command.noThread && interaction.channel?.isThread?.()) {
+      await safeEphemeralReply(interaction, {
+        embeds: [{
+          title: 'Unable to run',
+          color: EMBED_COLORS.YELLOW_ORANGE,
+          description: `__${command.name}__ cannot be run in a thread.`,
+          footer: getEmbedFooter(client.user),
+          author: getAuthorField(interaction.user),
+          thumbnail: { url: avatarOf(interaction.user, 64) }
+        }]
+      })
+      return
+    }
+
+    if (command.userPerms?.length) {
+      const missing = missingPerms(interaction.channel, interaction.user.id, command.userPerms, interaction.memberPermissions)
+      if (!missing || missing.length) {
+        const list = (missing ?? command.userPerms).map(perm => `\`${perm}\``).join(', ')
+        await safeEphemeralReply(interaction, {
+          embeds: [{
+            title: 'Missing Permissions',
+            color: EMBED_COLORS.YELLOW_ORANGE,
+            description: `You are missing the following permissions to run ${command.name}: ${list}`,
+            footer: getEmbedFooter(client.user),
+            author: getAuthorField(interaction.user),
+            thumbnail: { url: avatarOf(interaction.user, 64) }
+          }]
+        })
+        return
+      }
+    }
+
+    if (command.botPerms?.length) {
+      const missing = missingPerms(interaction.channel, client.user.id, command.botPerms, interaction.appPermissions)
+      if (!missing || missing.length) {
+        const list = (missing ?? command.botPerms).map(perm => `\`${perm}\``).join(', ')
+        await safeEphemeralReply(interaction, {
+          embeds: [{
+            title: 'Bot Missing Permissions',
+            color: EMBED_COLORS.YELLOW_ORANGE,
+            description: `I need the following permissions to run ${command.name}: ${list}`,
+            footer: getEmbedFooter(client.user),
+            author: getAuthorField(interaction.user),
+            thumbnail: { url: avatarOf(client.user, 64) }
+          }]
+        })
+        return
+      }
+    }
+
+    const guild = interaction.guild
+    logger.info(`${formatUser(interaction.user)} (${interaction.user.id}) in ${interaction.channelId} sent /${command.name}. The guild is called "${guild.name}", owned by ${guild.ownerId} and has ${guild.memberCount} members.`)
+
+    try {
+      await command.func(interaction, {
+        client,
+        logger,
+        env,
+        awaitComponent: waiter.awaitComponent,
+        cacheGuild
+      })
+    } catch (commandError) {
+      logger.error(commandError)
+      await safeEphemeralReply(interaction, 'Something went wrong while running that command.')
+    }
+  }
+}
+
+let handler = null
+module.exports = {
+  on: Events.InteractionCreate,
+  createHandler,
+  createComponentWaiter,
+  loadCommands,
+  awaitComponent: (...args) => defaultWaiter.awaitComponent(...args),
+  clearPending: () => defaultWaiter.clearPending(),
+  handle: (...args) => {
+    handler ??= createHandler({ client: global.bot, logger: global.logger })
+    return handler(...args)
   }
 }

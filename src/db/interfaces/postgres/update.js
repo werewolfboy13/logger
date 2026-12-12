@@ -32,8 +32,9 @@ const eventLogs = {
 } // default event settings in multiple places instead of in constants.js
 
 async function clearEventLog (guildID) {
+  const res = await pool.query('UPDATE guilds SET event_logs=$1 WHERE id=$2', [{ ...eventLogs }, guildID])
   await cacheGuild(guildID)
-  return await pool.query('UPDATE guilds SET event_logs=$1 WHERE id=$2', [eventLogs, guildID])
+  return res
 }
 
 async function clearEventByID (guildID, channelID) {
@@ -59,11 +60,27 @@ async function setAllEventsOneId (guildID, channelID) {
 }
 
 async function setEventsLogId (guildID, channelID, events) {
+  if (!events.length) return
   const doc = await getDoc(guildID)
   events.forEach(event => {
     doc.event_logs[event] = channelID
   })
-  await pool.query('UPDATE guilds SET event_logs=$1 WHERE id=$2', [doc.event_logs, guildID])
+  // Turning events on via /setup also re-enables any of them left in disabled_events by legacy togglemodule.
+  if (channelID) {
+    const enabled = new Set(events)
+    const disabled = (doc.disabled_events || []).filter(event => !enabled.has(event))
+    await pool.query('UPDATE guilds SET event_logs=$1, disabled_events=$2 WHERE id=$3', [doc.event_logs, disabled, guildID])
+  } else {
+    await pool.query('UPDATE guilds SET event_logs=$1 WHERE id=$2', [doc.event_logs, guildID])
+  }
+  await cacheGuild(guildID)
+}
+
+async function resetGuildSettings (guildID) {
+  await pool.query(
+    'UPDATE guilds SET event_logs=$1, ignored_channels=$2, disabled_events=$3, log_bots=$4, custom_settings=$5 WHERE id=$6',
+    [{ ...eventLogs }, [], [], false, {}, guildID]
+  )
   await cacheGuild(guildID)
 }
 
@@ -157,5 +174,6 @@ exports.clearEventByID = clearEventByID
 exports.setAllEventsOneId = setAllEventsOneId
 exports.setEventsLogId = setEventsLogId
 exports.clearIgnoredChannels = clearIgnoredChannels
+exports.resetGuildSettings = resetGuildSettings
 // exports.setEventsRawLogs = setEventsRawLogs
 exports.updateMessageByID = updateMessageByID

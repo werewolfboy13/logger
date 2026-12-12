@@ -1,31 +1,31 @@
-const { EMBED_COLORS } = require('../utils/constants.js')
+const { EMBED_COLORS } = require('../utils/constants')
+const { avatarOf } = require('../utils/formatUser')
 
 module.exports = {
   name: 'ping',
-  func: async interaction => {
-    const start = new Date().getTime()
-    try {
-      await interaction.createMessage({
-        embeds: [{
-          title: 'Pong',
-          description: `Fetching RTT time, gateway latency: ${global.bot.getChannel(interaction.channel.id).guild.shard.latency} ms`,
-          thumbnail: {
-            url: interaction.member.user.dynamicAvatarURL(null, 64)
-          },
-          color: EMBED_COLORS.YELLOW_ORANGE
-        }]
-      })
+  func: async (interaction, ctx = {}) => {
+    const client = ctx.client ?? global.bot
+    const start = Date.now()
+    const rawPing = interaction.guild?.shard?.ping ?? client?.ws?.ping
+    const latency = Number.isFinite(rawPing) && rawPing >= 0 ? `${Math.round(rawPing)} ms` : 'unavailable'
+    const thumbnail = { url: avatarOf(interaction.user, 64) }
 
-      await interaction.editOriginalMessage({
-        embeds: [{
-          title: 'Pong',
-          description: `I'm alive! Gateway latency: ${global.bot.getChannel(interaction.channel.id).guild.shard.latency} ms RTT time: ${new Date().getTime() - start}`,
-          thumbnail: {
-            url: interaction.member.user.dynamicAvatarURL(null, 64)
-          },
-          color: EMBED_COLORS.GREEN
-        }]
-      })
-    } catch (_) {}
+    await interaction.reply({
+      embeds: [{
+        title: 'Pong',
+        description: `Fetching RTT time, gateway latency: ${latency}`,
+        thumbnail,
+        color: EMBED_COLORS.YELLOW_ORANGE
+      }]
+    })
+
+    await interaction.editReply({
+      embeds: [{
+        title: 'Pong',
+        description: `I'm alive! Gateway latency: ${latency} | RTT time: ${Date.now() - start} ms`,
+        thumbnail,
+        color: EMBED_COLORS.GREEN
+      }]
+    })
   }
 }

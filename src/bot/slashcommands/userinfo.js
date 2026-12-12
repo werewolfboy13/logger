@@ -1,67 +1,80 @@
+const { MessageFlags } = require('discord.js')
 const { EMBED_COLORS } = require('../utils/constants')
+const { formatUser, avatarOf } = require('../utils/formatUser')
+const { toFlag } = require('../utils/permissions')
+const { truncate } = require('../utils/messageText')
 
-const notablePermissions = [
-  'kickMembers',
-  'banMembers',
-  'administrator',
-  'manageChannels',
-  'manageGuild',
-  'manageMessages',
-  'manageRoles',
-  'manageEmojis',
-  'manageWebhooks',
-  'prioritySpeaker'
+const NOTABLE_PERMISSIONS = [
+  ['kickMembers', 'kickMembers'],
+  ['banMembers', 'banMembers'],
+  ['administrator', 'administrator'],
+  ['manageChannels', 'manageChannels'],
+  ['manageGuild', 'manageGuild'],
+  ['manageMessages', 'manageMessages'],
+  ['manageRoles', 'manageRoles'],
+  ['manageEmojisAndStickers', 'manageEmojis'],
+  ['manageWebhooks', 'manageWebhooks'],
+  ['voicePrioritySpeaker', 'prioritySpeaker']
 ]
 
 module.exports = {
   name: 'userinfo',
-  func: async interaction => {
-    const perms = []
-    const guild = global.bot.guilds.get(interaction.guildID)
-    if (!guild) {
-      global.logger.warn('Missing guild in userinfo slash command')
-      return
-    }
+  func: async (interaction) => {
+    const guild = interaction.guild
+    if (!guild) return
+
+    const targetUser = interaction.options.getUser('user')
     let member = interaction.member
-    const userInteractionOpt = interaction.data.options?.find(o => o.name === 'user')
-    if (userInteractionOpt) {
-      if (!interaction.data.resolved.members.get(userInteractionOpt.value)) {
-        global.logger.warn('Missing resolved member for userinfo in slash command')
+    if (targetUser) {
+      member = interaction.options.getMember('user') ?? guild.members?.cache?.get(targetUser.id) ?? null
+      if (!member) {
+        await interaction.reply({
+          content: 'That user is not a member of this server.',
+          flags: MessageFlags.Ephemeral
+        })
         return
       }
-      member = interaction.data.resolved.members.get(userInteractionOpt.value)
     }
 
-    Object.keys(member.permissions.json).forEach((perm) => {
-      if (member.permissions.json[perm] === true && notablePermissions.indexOf(perm) !== -1) {
-        perms.push(`\`${perm}\``)
+    const perms = []
+    for (const [flagName, label] of NOTABLE_PERMISSIONS) {
+      if (member.permissions?.has?.(toFlag(flagName))) {
+        perms.push(`\`${label}\``)
       }
-    })
-    const roles = member.roles.map(r => guild.roles.get(r)).sort((a, b) => b.position - a.position)
+    }
+
+    const roles = [...(member.roles?.cache?.values() ?? [])]
+      .filter(r => r.id !== guild.id)
+      .sort((a, b) => b.position - a.position)
+
+    const user = member.user
+    const joinedSec = member.joinedTimestamp ? Math.round(member.joinedTimestamp / 1000) : null
+    const createdSec = Math.round((user.createdTimestamp ?? (Number(BigInt(user.id) >> 22n) + 1420070400000)) / 1000)
+    const roleList = roles.length ? truncate(roles.map(r => `\`${r.name}\``).join(', '), 1000) : 'None'
+
     const fields = [{
       name: 'Name',
-      value: `${member.username}#${member.discriminator} ${member.nick ? `(**${member.nick}**)` : ''} (${member.id})`
+      value: `${formatUser(user)} ${member.nickname ? `(**${member.nickname}**)` : ''} (${user.id})`
     }, {
       name: 'Join Date',
-      value: `<t:${Math.round(member.joinedAt / 1000)}:F> (<t:${Math.round(member.joinedAt / 1000)}:R>)`
+      value: joinedSec ? `<t:${joinedSec}:F> (<t:${joinedSec}:R>)` : 'Unknown'
     }, {
       name: 'Creation Date',
-      value: `<t:${Math.round(((member.id / 4194304) + 1420070400000) / 1000)}:F>`
+      value: `<t:${createdSec}:F>`
     }, {
       name: 'Roles',
-      value: roles.length !== 0 ? roles.map(c => `\`${c.name}\``).join(', ') : 'None'
+      value: roleList
     }, {
       name: 'Notable Permissions',
       value: perms.length !== 0 ? perms.join(', ') : 'None'
     }]
-    interaction.createMessage({
+
+    await interaction.reply({
       embeds: [{
-        color: roles.length !== 0 ? roles[0].color : EMBED_COLORS.PURPLED_BLUE,
-        thumbnail: {
-          url: member.user.dynamicAvatarURL(null, 64)
-        },
-        fields: fields
+        color: roles.length !== 0 && roles[0].color ? roles[0].color : EMBED_COLORS.PURPLED_BLUE,
+        thumbnail: { url: avatarOf(user, 64) },
+        fields
       }]
-    }).catch(() => { })
+    })
   }
 }

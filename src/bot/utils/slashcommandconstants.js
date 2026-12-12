@@ -1,6 +1,8 @@
-const ERIS_CONSTANTS = require('eris').Constants
+const { ApplicationCommandOptionType, ChannelType, PermissionFlagsBits } = require('discord.js')
 
-exports.commands = [
+const LOGGABLE_CHANNEL_TYPES = [ChannelType.GuildText, ChannelType.GuildVoice, ChannelType.GuildCategory]
+
+const commands = [
   {
     name: 'ping',
     description: 'Is the bot still alive? Find out using this!'
@@ -14,17 +16,17 @@ exports.commands = [
     description: 'Start setting Logger up',
     options: [
       {
-        type: ERIS_CONSTANTS.ApplicationCommandOptionTypes.SUB_COMMAND,
+        type: ApplicationCommandOptionType.Subcommand,
         name: 'via_presets',
         description: 'Use this option to enable multiple events at once (joinlog, role, channel, etc)'
       },
       {
-        type: ERIS_CONSTANTS.ApplicationCommandOptionTypes.SUB_COMMAND,
+        type: ApplicationCommandOptionType.Subcommand,
         name: 'via_individual_event',
         description: 'Use this option to enable events one-by-one, for finer control'
       },
       {
-        type: ERIS_CONSTANTS.ApplicationCommandOptionTypes.SUB_COMMAND,
+        type: ApplicationCommandOptionType.Subcommand,
         name: 'list',
         description: 'Use this option to list channels used for logging (and /stoplogging to stop them)'
       }
@@ -32,16 +34,15 @@ exports.commands = [
   },
   {
     name: 'archive',
-    description: 'Creates a paste entry with this number of channel messages (auto-deletes in 2 weeks)',
+    description: 'Archives recent channel messages to a paste or text attachment',
     options: [
       {
-        type: ERIS_CONSTANTS.ApplicationCommandOptionTypes.INTEGER,
+        type: ApplicationCommandOptionType.Integer,
         name: 'amount',
-        description: 'The number of messages to create a paste entry with (must be >= 5 or <= 100, 10,000 for patreon bot)',
+        description: 'The number of messages to archive (between 5 and 1000)',
         required: true,
-        autocomplete: true,
-        max_value: 100,
-        min_value: 5
+        min_value: 5,
+        max_value: 1000
       }
     ]
   },
@@ -50,7 +51,7 @@ exports.commands = [
     description: 'See information about you (joined at, creation date, roles)',
     options: [
       {
-        type: ERIS_CONSTANTS.ApplicationCommandOptionTypes.USER,
+        type: ApplicationCommandOptionType.User,
         name: 'user',
         description: 'If the bot knows the given user, it presents info for them'
       }
@@ -65,26 +66,18 @@ exports.commands = [
     description: 'Toggles logging most events from the channel you choose',
     options: [
       {
-        type: ERIS_CONSTANTS.ApplicationCommandOptionTypes.CHANNEL,
+        type: ApplicationCommandOptionType.Channel,
         name: 'channel-to-ignore',
         description: 'The channel to toggle ignoring',
-        channel_types: [0, 2, 4] // text, voice, category
+        channel_types: LOGGABLE_CHANNEL_TYPES
       },
       {
-        type: ERIS_CONSTANTS.ApplicationCommandOptionTypes.STRING,
+        type: ApplicationCommandOptionType.String,
         name: 'optional',
         description: 'Select to see other ignorechannel options',
         choices: [
-          {
-            type: ERIS_CONSTANTS.ApplicationCommandOptionTypes.STRING,
-            name: 'list ignored channels',
-            value: 'list'
-          },
-          {
-            type: ERIS_CONSTANTS.ApplicationCommandOptionTypes.STRING,
-            name: 'reset ignored channels',
-            value: 'reset'
-          }
+          { name: 'list ignored channels', value: 'list' },
+          { name: 'reset ignored channels', value: 'reset' }
         ]
       }
     ]
@@ -94,24 +87,26 @@ exports.commands = [
     description: 'Turns off bot logging in the specified channel (or everything)',
     options: [
       {
-        type: ERIS_CONSTANTS.ApplicationCommandOptionTypes.CHANNEL,
+        type: ApplicationCommandOptionType.Channel,
         name: 'channel',
         description: 'Stop logging any events in the given channel',
-        channel_types: [0, 2, 4] // text, voice, category
+        channel_types: LOGGABLE_CHANNEL_TYPES
       },
       {
-        type: ERIS_CONSTANTS.ApplicationCommandOptionTypes.STRING,
+        type: ApplicationCommandOptionType.String,
         name: 'other',
         description: 'Other stoplogging options',
         choices: [
-          {
-            type: ERIS_CONSTANTS.ApplicationCommandOptionTypes.STRING,
-            name: 'stop logging anything anywhere (everything)',
-            value: 'everything'
-          }
+          { name: 'stop logging anything anywhere (everything)', value: 'everything' }
         ]
       }
     ]
+  },
+  {
+    name: 'reset',
+    description: 'Wipes all saved Logger settings for this server (after confirmation)',
+    default_member_permissions: String(PermissionFlagsBits.ManageGuild),
+    dm_permission: false
   },
   {
     name: 'invite',
@@ -123,162 +118,78 @@ exports.commands = [
   },
   {
     name: 'help',
-    description: 'Use to get general bot help (support server, technology)',
+    description: 'Use to get general bot help and setup instructions',
     options: [
       {
-        type: ERIS_CONSTANTS.ApplicationCommandOptionTypes.STRING,
+        type: ApplicationCommandOptionType.String,
         name: 'event',
-        description: 'Get information about a given command',
+        description: 'Get information about a given event',
         choices: [
-          {
-            type: ERIS_CONSTANTS.ApplicationCommandOptionTypes.STRING,
-            name: 'Channel Create',
-            value: 'channelCreate'
-          },
-          {
-            type: ERIS_CONSTANTS.ApplicationCommandOptionTypes.STRING,
-            name: 'Channel Update',
-            value: 'channelUpdate'
-          },
-          {
-            type: ERIS_CONSTANTS.ApplicationCommandOptionTypes.STRING,
-            name: 'Channel Delete',
-            value: 'channelDelete'
-          },
-          {
-            type: ERIS_CONSTANTS.ApplicationCommandOptionTypes.STRING,
-            name: 'Member Banned',
-            value: 'guildBanAdd'
-          },
-          {
-            type: ERIS_CONSTANTS.ApplicationCommandOptionTypes.STRING,
-            name: 'Member Unbanned',
-            value: 'guildBanRemove'
-          },
-          {
-            type: ERIS_CONSTANTS.ApplicationCommandOptionTypes.STRING,
-            name: 'Role Create',
-            value: 'guildRoleCreate'
-          },
-          {
-            type: ERIS_CONSTANTS.ApplicationCommandOptionTypes.STRING,
-            name: 'Role Delete',
-            value: 'guildRoleDelete'
-          },
-          {
-            type: ERIS_CONSTANTS.ApplicationCommandOptionTypes.STRING,
-            name: 'Role Update',
-            value: 'guildRoleUpdate'
-          },
-          {
-            type: ERIS_CONSTANTS.ApplicationCommandOptionTypes.STRING,
-            name: 'Server Settings Change',
-            value: 'guildUpdate'
-          },
-          {
-            type: ERIS_CONSTANTS.ApplicationCommandOptionTypes.STRING,
-            name: 'Server Emojis Change',
-            value: 'guildEmojisUpdate'
-          },
-          {
-            type: ERIS_CONSTANTS.ApplicationCommandOptionTypes.STRING,
-            name: 'Message Delete',
-            value: 'messageDelete'
-          },
-          {
-            type: ERIS_CONSTANTS.ApplicationCommandOptionTypes.STRING,
-            name: 'Bulk Message Delete',
-            value: 'messageDeleteBulk'
-          },
-          {
-            type: ERIS_CONSTANTS.ApplicationCommandOptionTypes.STRING,
-            name: 'Message Edit',
-            value: 'messageUpdate'
-          },
-          {
-            type: ERIS_CONSTANTS.ApplicationCommandOptionTypes.STRING,
-            name: 'Member Join',
-            value: 'guildMemberAdd'
-          },
-          {
-            type: ERIS_CONSTANTS.ApplicationCommandOptionTypes.STRING,
-            name: 'Member Kick',
-            value: 'guildMemberKick'
-          },
-          {
-            type: ERIS_CONSTANTS.ApplicationCommandOptionTypes.STRING,
-            name: 'Member Leave',
-            value: 'guildMemberRemove'
-          },
-          {
-            type: ERIS_CONSTANTS.ApplicationCommandOptionTypes.STRING,
-            name: 'Member Nickname Update',
-            value: 'guildMemberNickUpdate'
-          },
-          {
-            type: ERIS_CONSTANTS.ApplicationCommandOptionTypes.STRING,
-            name: 'Member Role Add/Remove',
-            value: 'guildMemberUpdate'
-          },
-          {
-            type: ERIS_CONSTANTS.ApplicationCommandOptionTypes.STRING,
-            name: 'Member Gate Verify',
-            value: 'guildMemberVerify'
-          },
-          {
-            type: ERIS_CONSTANTS.ApplicationCommandOptionTypes.STRING,
-            name: 'Voice Channel Leave',
-            value: 'voiceChannelLeave'
-          },
-          {
-            type: ERIS_CONSTANTS.ApplicationCommandOptionTypes.STRING,
-            name: 'Voice Channel Join',
-            value: 'voiceChannelJoin'
-          },
-          {
-            type: ERIS_CONSTANTS.ApplicationCommandOptionTypes.STRING,
-            name: 'Voice Channel Moved',
-            value: 'voiceChannelSwitch'
-          },
-          {
-            type: ERIS_CONSTANTS.ApplicationCommandOptionTypes.STRING,
-            name: 'Member Voice Muted/Deafened',
-            value: 'voiceStateUpdate'
-          }
+          { name: 'Channel Create', value: 'channelCreate' },
+          { name: 'Channel Update', value: 'channelUpdate' },
+          { name: 'Channel Delete', value: 'channelDelete' },
+          { name: 'Member Banned', value: 'guildBanAdd' },
+          { name: 'Member Unbanned', value: 'guildBanRemove' },
+          { name: 'Role Create', value: 'guildRoleCreate' },
+          { name: 'Role Delete', value: 'guildRoleDelete' },
+          { name: 'Role Update', value: 'guildRoleUpdate' },
+          { name: 'Server Settings Change', value: 'guildUpdate' },
+          { name: 'Server Emojis Change', value: 'guildEmojisUpdate' },
+          { name: 'Message Delete', value: 'messageDelete' },
+          { name: 'Bulk Message Delete', value: 'messageDeleteBulk' },
+          { name: 'Message Edit', value: 'messageUpdate' },
+          { name: 'Member Join', value: 'guildMemberAdd' },
+          { name: 'Member Kick', value: 'guildMemberKick' },
+          { name: 'Member Leave', value: 'guildMemberRemove' },
+          { name: 'Member Nickname Update', value: 'guildMemberNickUpdate' },
+          { name: 'Member Role Add/Remove', value: 'guildMemberUpdate' },
+          { name: 'Member Gate Verify', value: 'guildMemberVerify' },
+          { name: 'Member Boost Update', value: 'guildMemberBoostUpdate' },
+          { name: 'Voice Channel Leave', value: 'voiceChannelLeave' },
+          { name: 'Voice Channel Join', value: 'voiceChannelJoin' },
+          { name: 'Voice Channel Moved', value: 'voiceChannelSwitch' },
+          { name: 'Member Voice Muted/Deafened', value: 'voiceStateUpdate' }
         ]
       },
       {
-        type: ERIS_CONSTANTS.ApplicationCommandOptionTypes.STRING,
+        type: ApplicationCommandOptionType.String,
         name: 'guide',
         description: 'Get information on how to set the bot up',
         choices: [
-          {
-            type: ERIS_CONSTANTS.ApplicationCommandOptionTypes.STRING,
-            name: 'Usage',
-            value: 'usage'
-          }
+          { name: 'Usage', value: 'usage' }
         ]
       }
     ]
   }
 ]
 
-exports.developerCommands = [{
-  name: 'setcmds',
-  description: '[OWNER ONLY] set logger commands',
-  options: [{
-    type: ERIS_CONSTANTS.ApplicationCommandOptionTypes.STRING,
-    name: 'scope',
-    description: '[OWNER ONLY] scope of commands to set',
-    choices: [{
-      name: 'Guild',
-      value: 'guild'
-    }, {
-      name: 'Global',
-      value: 'global'
+const developerCommands = [
+  {
+    name: 'setcmds',
+    description: '[OWNER ONLY] set logger commands',
+    options: [{
+      type: ApplicationCommandOptionType.String,
+      name: 'scope',
+      description: '[OWNER ONLY] scope of commands to set',
+      choices: [
+        { name: 'Guild', value: 'guild' },
+        { name: 'Global', value: 'global' }
+      ]
     }]
-  }]
-}, {
-  name: 'reloadinteractions',
-  description: '[OWNER ONLY] reload interaction handling logic'
-}]
+  },
+  {
+    name: 'reloadinteractions',
+    description: '[OWNER ONLY] reload interaction handling logic'
+  },
+  {
+    name: 'status',
+    description: '[OWNER ONLY] shows bot uptime, shards, memory and server count'
+  }
+]
+
+function buildCommands ({ disableInviteCommands = false, includeDeveloper = false } = {}) {
+  const base = disableInviteCommands ? commands.filter(c => c.name !== 'invite') : [...commands]
+  return includeDeveloper ? [...base, ...developerCommands] : base
+}
+
+module.exports = { commands, developerCommands, buildCommands }

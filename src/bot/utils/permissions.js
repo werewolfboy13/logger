@@ -141,4 +141,13 @@ function hasChannelPerms (channel, userId, names) {
   return names.every(name => perms.has(toFlag(name)))
 }
 
-module.exports = { ERIS_TO_FLAG, FLAG_NAMES, toFlag, hasChannelPerms, permissionNames }
+// Returns the eris-named permissions from `names` that `userId` is missing in `channel`
+// (falling back to `fallbackPerms`, e.g. interaction.memberPermissions / appPermissions).
+// Returns null if permissions cannot be determined at all.
+function missingPerms (channel, userId, names, fallbackPerms = null) {
+  const perms = channel?.permissionsFor?.(userId) ?? fallbackPerms
+  if (!perms) return null
+  return names.filter(name => !perms.has(toFlag(name)))
+}
+
+module.exports = { ERIS_TO_FLAG, FLAG_NAMES, toFlag, hasChannelPerms, missingPerms, permissionNames }

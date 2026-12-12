@@ -33,4 +33,38 @@ function retentionDays (env = process.env, logger) {
   return DEFAULT_RETENTION_DAYS
 }
 
-module.exports = { REQUIRED_ENV, DEFAULT_RETENTION_DAYS, MAX_RETENTION_DAYS, missingEnv, retentionDays }
+// Parses CREATOR_IDS as a comma-separated list of Discord user IDs.
+function creatorIds (env = process.env) {
+  const raw = env?.CREATOR_IDS
+  if (!raw) return new Set()
+  return new Set(String(raw).split(',').map(id => id.trim()).filter(Boolean))
+}
+
+function isCreator (userId, env = process.env) {
+  return Boolean(userId) && creatorIds(env).has(String(userId))
+}
+
+// Optional operator contact shown in /clearmydata and /help.
+function ownerContact (env = process.env) {
+  return String(env?.OWNER_CONTACT ?? '').trim()
+}
+
+// Hastebin-compatible paste server config. Unset or blank endpoint disables paste uploads.
+function pasteConfig (env = process.env) {
+  const endpoint = String(env?.PASTE_CREATE_ENDPOINT ?? '').trim()
+  const token = String(env?.PASTE_CREATE_TOKEN ?? '').trim()
+  const baseUrl = String(env?.PASTE_BASE_URL ?? '').trim().replace(/\/+$/, '')
+  return { endpoint, token, baseUrl }
+}
+
+module.exports = {
+  REQUIRED_ENV,
+  DEFAULT_RETENTION_DAYS,
+  MAX_RETENTION_DAYS,
+  missingEnv,
+  retentionDays,
+  creatorIds,
+  isCreator,
+  ownerContact,
+  pasteConfig
+}

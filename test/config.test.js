@@ -1,6 +1,6 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const { missingEnv, REQUIRED_ENV, DEFAULT_RETENTION_DAYS, retentionDays } = require('../src/bot/config')
+const { missingEnv, REQUIRED_ENV, DEFAULT_RETENTION_DAYS, retentionDays, creatorIds, isCreator, ownerContact, pasteConfig } = require('../src/bot/config')
 const { fakeLogger } = require('./helpers')
 
 const complete = Object.fromEntries(REQUIRED_ENV.map(name => [name, 'x']))
@@ -45,4 +45,32 @@ test('retentionDays rejects 0, negatives, decimals, garbage and huge values with
     assert.equal(logger.calls.warn.length, 1, bad)
     assert.match(logger.calls.warn[0][0], /Invalid MESSAGE_RETENTION_DAYS/)
   }
+})
+
+test('creatorIds and isCreator support comma-separated IDs', () => {
+  const env = { CREATOR_IDS: ' 111 , 222,,333 ' }
+  assert.deepEqual([...creatorIds(env)], ['111', '222', '333'])
+  assert.equal(isCreator('111', env), true)
+  assert.equal(isCreator('222', env), true)
+  assert.equal(isCreator('999', env), false)
+  assert.equal(isCreator('111', {}), false)
+})
+
+test('ownerContact trims whitespace and returns empty string when unset', () => {
+  assert.equal(ownerContact({ OWNER_CONTACT: '  admin@example.com  ' }), 'admin@example.com')
+  assert.equal(ownerContact({}), '')
+})
+
+test('pasteConfig treats unset or blank endpoint as disabled and strips trailing slashes', () => {
+  assert.deepEqual(pasteConfig({}), { endpoint: '', token: '', baseUrl: '' })
+  assert.deepEqual(pasteConfig({ PASTE_CREATE_ENDPOINT: '   ' }), { endpoint: '', token: '', baseUrl: '' })
+  assert.deepEqual(pasteConfig({
+    PASTE_CREATE_ENDPOINT: 'https://paste.example/documents',
+    PASTE_CREATE_TOKEN: 'secret',
+    PASTE_BASE_URL: 'https://paste.example///'
+  }), {
+    endpoint: 'https://paste.example/documents',
+    token: 'secret',
+    baseUrl: 'https://paste.example'
+  })
 })

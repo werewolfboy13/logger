@@ -1,62 +1,83 @@
 const { ignoreChannel, clearIgnoredChannels } = require('../../db/interfaces/postgres/update')
-const { EMBED_COLORS } = require('../utils/constants.js')
-const { getAuthorField, getEmbedFooter } = require('../utils/embeds.js')
+const { EMBED_COLORS } = require('../utils/constants')
+const { getAuthorField, getEmbedFooter } = require('../utils/embeds')
+const { avatarOf } = require('../utils/formatUser')
+const { truncate } = require('../utils/messageText')
+const defaultCacheGuild = require('../utils/cacheGuild')
 
 module.exports = {
   name: 'ignorechannel',
   userPerms: ['manageWebhooks', 'manageChannels'],
   botPerms: ['manageWebhooks', 'manageChannels'],
   noThread: true,
-  func: async interaction => {
-    const listIgnoredChannelsOption = interaction.data.options?.find(o => o.name === 'optional')?.value === 'list'
-    const resetIgnoredChannelsOption = interaction.data.options?.find(o => o.name === 'optional')?.value === 'reset'
-    if (listIgnoredChannelsOption) {
-      interaction.createMessage({
+  func: async (interaction, ctx = {}) => {
+    const client = ctx.client ?? global.bot
+    const cacheGuild = ctx.cacheGuild ?? defaultCacheGuild
+    const toggleIgnore = ctx.ignoreChannel ?? ignoreChannel
+    const clearIgnored = ctx.clearIgnoredChannels ?? clearIgnoredChannels
+
+    if (!client.guildSettingsCache[interaction.guildId]) await cacheGuild(interaction.guildId)
+    const settings = client.guildSettingsCache[interaction.guildId]
+    if (!settings) {
+      await interaction.reply({
         embeds: [{
-          title: 'Ignored Channels',
-          description: global.bot.guildSettingsCache[interaction.guildID].ignoredChannels.map(id => {
-            return `<#${id}> (${id})`
-          }).join('\n') || 'No channels are explicitly ignored!',
-          author: getAuthorField(interaction.member.user),
-          footer: getEmbedFooter(global.bot.user)
-        }]
-      }).catch(global.logger.error)
-    } else if (resetIgnoredChannelsOption) {
-      await clearIgnoredChannels(interaction.guildID)
-      interaction.createMessage({
-        embeds: [{
-          title: 'Ignored Channels',
-          description: 'I am not ignoring any channels anymore (reset successful)',
-          color: EMBED_COLORS.GREEN,
-          author: getAuthorField(interaction.member.user),
-          footer: getEmbedFooter(global.bot.user)
-        }]
-      }).catch(() => {})
-    } else {
-      const channelOption = interaction.data.options?.find(o => o.name === 'channel-to-ignore')
-      if (channelOption && !global.bot.getChannel(channelOption.value)) {
-        return interaction.createMessage({
-          embeds: [{
-            title: 'Unsuccessful',
-            description: 'Channel not found.',
-            thumbnail: {
-              url: interaction.member.user.dynamicAvatarURL(null, 64)
-            },
-            color: EMBED_COLORS.RED
-          }]
-        }).catch(_ => {})
-      }
-      const isDisabled = await ignoreChannel(interaction.guildID, channelOption?.value || interaction.channel.id)
-      interaction.createMessage({
-        embeds: [{
-          title: 'Success',
-          description: `I am ${isDisabled ? 'ignoring' : 'logging'} events in <#${channelOption?.value || interaction.channel.id}>`,
-          thumbnail: {
-            url: interaction.member.user.dynamicAvatarURL(null, 64)
-          },
-          color: EMBED_COLORS.GREEN
+          title: 'Error',
+          description: 'Could not load settings for this server. Please try again.',
+          color: EMBED_COLORS.RED
         }]
       })
+      return
     }
+
+    const optional = interaction.options.getString('optional')
+    if (optional === 'list') {
+      const lines = (settings.ignoredChannels || []).map(id => `<#${id}> (${id})`).join('\n')
+      await interaction.reply({
+        embeds: [{
+          title: 'Ignored Channels',
+          description: lines ? truncate(lines, 4000) : 'No channels are explicitly ignored!',
+          author: getAuthorField(interaction.user),
+          footer: getEmbedFooter(client.user)
+        }]
+      })
+      return
+    }
+
+    if (optional === 'reset') {
+      await clearIgnored(interaction.guildId)
+      await interaction.reply({
+        embeds: [{
+          title: 'Ignored Channels',
+          description: 'I am not ignoring any channels anymore (reset successful).',
+          color: EMBED_COLORS.GREEN,
+          author: getAuthorField(interaction.user),
+          footer: getEmbedFooter(client.user)
+        }]
+      })
+      return
+    }
+
+    const chosen = interaction.options.getChannel('channel-to-ignore')
+    if (chosen && chosen.guildId && chosen.guildId !== interaction.guildId) {
+      await interaction.reply({
+        embeds: [{
+          title: 'Unsuccessful',
+          description: 'Channel not found in this server.',
+          thumbnail: { url: avatarOf(interaction.user, 64) },
+          color: EMBED_COLORS.RED
+        }]
+      })
+      return
+    }
+    const targetId = chosen?.id ?? interaction.channelId
+    const isIgnored = await toggleIgnore(interaction.guildId, targetId)
+    await interaction.reply({
+      embeds: [{
+        title: 'Success',
+        description: `I am ${isIgnored ? 'ignoring' : 'logging'} events in <#${targetId}>.`,
+        thumbnail: { url: avatarOf(interaction.user, 64) },
+        color: EMBED_COLORS.GREEN
+      }]
+    })
   }
 }
