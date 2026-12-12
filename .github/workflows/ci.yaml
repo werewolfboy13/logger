@@ -1,0 +1,366 @@
+name: Continuous Integration
+
+on:
+  push:
+    branches:
+      - "development"
+      - "selfhost-docker"
+    tags:
+      - "v*"
+  pull_request:
+
+# What the token of every job may do: read the repository only. Docker pushes use Docker Hub
+# secrets, never GITHUB_TOKEN.
+permissions:
+  contents: read
+
+# One run at a time per branch or pull request so superseded commits don't hold the self-hosted
+# runner. Version tags and pushes to development never cancel in-progress runs.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') && github.ref != 'refs/heads/development' }}
+
+defaults:
+  run:
+    shell: bash
+
+# Every job runs on the self-hosted runner labelled in vars.BUILD_RUNNER, and only for pushes or
+# pull requests from branches of this repository opened by an OWNER, MEMBER or COLLABORATOR.
+# Pull requests from forks and bots (such as Dependabot) are skipped.
+#
+# Actions are pinned to commit SHAs, and privileged BuildKit and QEMU images are pinned by digest.
+# Docker logins stay in $RUNNER_TEMP/docker (never ~/.docker/config.json) and are logged out at
+# the end of each job.
+jobs:
+  test:
+    name: Test
+    if: >-
+      vars.BUILD_RUNNER != '' &&
+      (github.event_name == 'push' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+      contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.pull_request.author_association)))
+    runs-on: [self-hosted, "${{ vars.BUILD_RUNNER || 'no-runner-configured' }}"]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "26.x"
+          package-manager-cache: false
+      - name: Install dependencies and run tests
+        run: |
+          npm ci --no-audit --no-fund
+          npm test
+
+  docker:
+    name: Build Docker image
+    # Runs on pull requests and feature-branch pushes (development and v* tags build and push
+    # multi-platform images in publish-edge / release).
+    if: >-
+      vars.BUILD_RUNNER != '' &&
+      (github.event_name == 'push' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+      contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.pull_request.author_association))) &&
+      (github.event_name == 'pull_request' || github.ref == 'refs/heads/selfhost-docker')
+    runs-on: [self-hosted, "${{ vars.BUILD_RUNNER || 'no-runner-configured' }}"]
+    timeout-minutes: 30
+    env:
+      # The Dockerfile defaults to Docker Hardened Images (dhi.io/node:26), which require a login.
+      # If the repository has no Docker Hub secrets configured, skip cleanly with a notice.
+      DHI_LOGIN: ${{ secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' }}
+    steps:
+      - name: No login for Docker Hardened Images
+        if: env.DHI_LOGIN != 'true'
+        run: echo "::notice::The Docker image was not built because DOCKERHUB_USERNAME and DOCKERHUB_TOKEN are not configured."
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        if: env.DHI_LOGIN == 'true'
+        with:
+          persist-credentials: false
+      - name: Keep Docker logins in the job directory
+        if: env.DHI_LOGIN == 'true'
+        run: |
+          mkdir -p "$RUNNER_TEMP/docker"
+          printf '{"auths":{"placeholder.invalid":{}}}\n' > "$RUNNER_TEMP/docker/config.json"
+          if ! DOCKER_CONFIG="$RUNNER_TEMP/docker" docker buildx version; then
+            echo "::error::Docker Buildx was not found. Install docker-buildx-plugin system-wide on the runner."
+            exit 1
+          fi
+          echo "DOCKER_CONFIG=$RUNNER_TEMP/docker" >> "$GITHUB_ENV"
+      - name: Set up Docker Buildx
+        if: env.DHI_LOGIN == 'true'
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          name: logger-ci-${{ github.run_id }}-${{ github.run_attempt }}
+          driver-opts: image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
+      - name: Login to Docker Hardened Images
+        if: env.DHI_LOGIN == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: dhi.io
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Build Docker image
+        if: env.DHI_LOGIN == 'true'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          DOCKER_BUILD_SUMMARY: false
+          DOCKER_BUILD_RECORD_UPLOAD: false
+        with:
+          context: .
+          pull: true
+          push: false
+          build-args: |
+            GIT_SHA=${{ github.sha }}
+      - name: Log out of Docker Hardened Images
+        if: always() && env.DHI_LOGIN == 'true' && env.DOCKER_CONFIG != ''
+        run: docker logout dhi.io || true
+
+  publish-edge:
+    name: Publish edge image
+    needs: ["test"]
+    if: >-
+      vars.BUILD_RUNNER != '' &&
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/development' &&
+      vars.IMAGE_NAME != ''
+    runs-on: [self-hosted, "${{ vars.BUILD_RUNNER || 'no-runner-configured' }}"]
+    timeout-minutes: 60
+    steps:
+      - name: Validate image name and compute edge tags
+        id: image
+        env:
+          IMAGE_NAME: ${{ vars.IMAGE_NAME }}
+        run: |
+          LC_ALL=C
+          host='[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]+)?'
+          part='[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*'
+          if [[ ! "$IMAGE_NAME" =~ ^($host/)?$part(/$part)*$ ]]; then
+            echo "::error::IMAGE_NAME must be a lowercase Docker Hub repository name (such as werewolfboy13/logger)."
+            exit 1
+          fi
+          repository=${IMAGE_NAME#docker.io/}
+          first=${repository%%/*}
+          if [ "$first" != "$repository" ]; then
+            case "$first" in
+              *.* | *:* | localhost)
+                echo "::error::IMAGE_NAME ($IMAGE_NAME) names a non-Docker-Hub registry. Publish to Docker Hub only (owner/name or docker.io/owner/name)."
+                exit 1
+                ;;
+            esac
+          fi
+          if [[ ! "$repository" =~ ^$part/$part$ ]]; then
+            echo "::error::IMAGE_NAME ($IMAGE_NAME) must be in owner/name form (such as werewolfboy13/logger)."
+            exit 1
+          fi
+          case "$repository" in
+            curtisf/*)
+              if [ "$GITHUB_REPOSITORY_OWNER" != "curtisf" ]; then
+                echo "::error::IMAGE_NAME ($IMAGE_NAME) belongs to upstream. Use your own Docker Hub namespace."
+                exit 1
+              fi
+              ;;
+          esac
+          short_sha=${GITHUB_SHA:0:7}
+          image=docker.io/$repository
+          {
+            echo "version=edge-${short_sha}"
+            echo "tags<<END_OF_TAGS"
+            echo "$image:edge"
+            echo "$image:sha-${short_sha}"
+            echo "END_OF_TAGS"
+          } >> "$GITHUB_OUTPUT"
+      - name: Empty the workspace
+        run: find "$GITHUB_WORKSPACE" -mindepth 1 -delete
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Keep Docker logins in the job directory
+        run: |
+          mkdir -p "$RUNNER_TEMP/docker"
+          printf '{"auths":{"placeholder.invalid":{}}}\n' > "$RUNNER_TEMP/docker/config.json"
+          if ! DOCKER_CONFIG="$RUNNER_TEMP/docker" docker buildx version; then
+            echo "::error::Docker Buildx was not found. Install docker-buildx-plugin system-wide on the runner."
+            exit 1
+          fi
+          echo "DOCKER_CONFIG=$RUNNER_TEMP/docker" >> "$GITHUB_ENV"
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          image: docker.io/tonistiigi/binfmt:qemu-v10.2.3-68@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
+          platforms: arm64
+          cache-image: false
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          name: logger-edge-${{ github.run_id }}-${{ github.run_attempt }}
+          driver-opts: image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
+      - name: Login to Docker Hub
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Login to Docker Hardened Images
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: dhi.io
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Build and push edge image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          DOCKER_BUILD_SUMMARY: false
+          DOCKER_BUILD_RECORD_UPLOAD: false
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          pull: true
+          push: true
+          sbom: true
+          provenance: mode=max
+          build-args: |
+            GIT_SHA=${{ github.sha }}
+          labels: |
+            org.opencontainers.image.version=${{ steps.image.outputs.version }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          tags: ${{ steps.image.outputs.tags }}
+      - name: Log out of Docker Hub and Docker Hardened Images
+        if: always() && env.DOCKER_CONFIG != ''
+        run: |
+          docker logout || true
+          docker logout dhi.io || true
+
+  release:
+    name: Release image
+    needs: ["test"]
+    if: >-
+      vars.BUILD_RUNNER != '' &&
+      github.event_name == 'push' &&
+      startsWith(github.ref, 'refs/tags/v') &&
+      vars.IMAGE_NAME != ''
+    runs-on: [self-hosted, "${{ vars.BUILD_RUNNER || 'no-runner-configured' }}"]
+    timeout-minutes: 60
+    steps:
+      - name: Validate image name and release tags
+        id: image
+        env:
+          IMAGE_NAME: ${{ vars.IMAGE_NAME }}
+        run: |
+          LC_ALL=C
+          host='[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]+)?'
+          part='[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*'
+          if [[ ! "$IMAGE_NAME" =~ ^($host/)?$part(/$part)*$ ]]; then
+            echo "::error::IMAGE_NAME must be a lowercase Docker Hub repository name (such as werewolfboy13/logger)."
+            exit 1
+          fi
+          # Release tags must be v3 or later (e.g. v3.4.0 or v3.4.0-rc.1) so older upstream tags
+          # can never move :latest backwards.
+          major='([3-9]|[1-9][0-9]+)'
+          number='(0|[1-9][0-9]*)'
+          word="($number|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+          if [[ ! "$GITHUB_REF_NAME" =~ ^v$major\.$number\.$number(-$word(\.$word)*)?$ ]] || [ "${#GITHUB_REF_NAME}" -gt 128 ]; then
+            echo "::error::Release tag ($GITHUB_REF_NAME) must be a semver tag v3 or later (such as v3.4.0 or v3.4.0-rc.1)."
+            exit 1
+          fi
+          repository=${IMAGE_NAME#docker.io/}
+          first=${repository%%/*}
+          if [ "$first" != "$repository" ]; then
+            case "$first" in
+              *.* | *:* | localhost)
+                echo "::error::IMAGE_NAME ($IMAGE_NAME) names a non-Docker-Hub registry. Publish to Docker Hub only (owner/name or docker.io/owner/name)."
+                exit 1
+                ;;
+            esac
+          fi
+          if [[ ! "$repository" =~ ^$part/$part$ ]]; then
+            echo "::error::IMAGE_NAME ($IMAGE_NAME) must be in owner/name form (such as werewolfboy13/logger)."
+            exit 1
+          fi
+          case "$repository" in
+            curtisf/*)
+              if [ "$GITHUB_REPOSITORY_OWNER" != "curtisf" ]; then
+                echo "::error::IMAGE_NAME ($IMAGE_NAME) belongs to upstream. Use your own Docker Hub namespace."
+                exit 1
+              fi
+              ;;
+          esac
+          version=${GITHUB_REF_NAME#v}
+          minor=${version%.*}
+          short_sha=${GITHUB_SHA:0:7}
+          image=docker.io/$repository
+          {
+            echo "version=${version}"
+            echo "tags<<END_OF_TAGS"
+            echo "$image:${version}"
+            echo "$image:sha-${short_sha}"
+            case "$version" in
+              *-*) ;;
+              *)
+                echo "$image:${minor}"
+                echo "$image:latest"
+                ;;
+            esac
+            echo "END_OF_TAGS"
+          } >> "$GITHUB_OUTPUT"
+      - name: Empty the workspace
+        run: find "$GITHUB_WORKSPACE" -mindepth 1 -delete
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Keep Docker logins in the job directory
+        run: |
+          mkdir -p "$RUNNER_TEMP/docker"
+          printf '{"auths":{"placeholder.invalid":{}}}\n' > "$RUNNER_TEMP/docker/config.json"
+          if ! DOCKER_CONFIG="$RUNNER_TEMP/docker" docker buildx version; then
+            echo "::error::Docker Buildx was not found. Install docker-buildx-plugin system-wide on the runner."
+            exit 1
+          fi
+          echo "DOCKER_CONFIG=$RUNNER_TEMP/docker" >> "$GITHUB_ENV"
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          image: docker.io/tonistiigi/binfmt:qemu-v10.2.3-68@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
+          platforms: arm64
+          cache-image: false
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          name: logger-release-${{ github.run_id }}-${{ github.run_attempt }}
+          driver-opts: image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
+      - name: Login to Docker Hub
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Login to Docker Hardened Images
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: dhi.io
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Build and push release image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          DOCKER_BUILD_SUMMARY: false
+          DOCKER_BUILD_RECORD_UPLOAD: false
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          pull: true
+          push: true
+          sbom: true
+          provenance: mode=max
+          build-args: |
+            GIT_SHA=${{ github.sha }}
+          labels: |
+            org.opencontainers.image.version=${{ steps.image.outputs.version }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          tags: ${{ steps.image.outputs.tags }}
+      - name: Log out of Docker Hub and Docker Hardened Images
+        if: always() && env.DOCKER_CONFIG != ''
+        run: |
+          docker logout || true
+          docker logout dhi.io || true
